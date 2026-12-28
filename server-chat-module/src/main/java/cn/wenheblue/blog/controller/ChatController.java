@@ -2,6 +2,7 @@ package cn.wenheblue.blog.controller;
 
 import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
+import cn.wenheblue.blog.chat.ChatUpdateService;
 import cn.wenheblue.blog.chat.dto.ChatViews;
 import cn.wenheblue.blog.common.ApiResponse;
 import cn.wenheblue.blog.service.SiteAuthService;
@@ -36,11 +37,14 @@ public class ChatController {
 
     private final ChatService chat;
     private final ChatPushService push;
+    private final ChatUpdateService updates;
     private final SiteAuthService auth;
 
-    public ChatController(ChatService chat, ChatPushService push, SiteAuthService auth) {
+    public ChatController(ChatService chat, ChatPushService push, ChatUpdateService updates,
+                          SiteAuthService auth) {
         this.chat = chat;
         this.push = push;
+        this.updates = updates;
         this.auth = auth;
     }
 
@@ -171,6 +175,23 @@ public class ChatController {
             @RequestParam("file") MultipartFile file) {
         SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
         return ApiResponse.ok(Map.of("url", chat.uploadImage(user, file)));
+    }
+
+    /** 检查客户端最新版本（公开只读接口，登录前亦可提示更新）。 */
+    @GetMapping("/update")
+    public ApiResponse<ChatViews.UpdateCheck> checkUpdate(
+            @RequestParam String platform,
+            @RequestParam(required = false) String currentVersion,
+            @RequestParam(required = false) Integer build) {
+        return ApiResponse.ok(updates.check(platform, currentVersion, build));
+    }
+
+    /** 管理员发布新客户端版本并向在线客户端实时广播提醒。 */
+    @PostMapping("/admin/release")
+    public ApiResponse<ChatViews.ReleaseInfo> publishRelease(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @Valid @RequestBody ChatViews.PublishReleaseRequest request) {
+        return ApiResponse.ok(updates.publish(adminToken, request));
     }
 
     /* ---------- 管理端：令牌来自 CHAT_ADMIN_TOKEN，不复用站点登录 ---------- */

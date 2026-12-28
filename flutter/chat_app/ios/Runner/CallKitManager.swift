@@ -97,6 +97,13 @@ final class CallKitManager: NSObject {
     removeMapping(callId: callId, uuid: uuid)
   }
 
+  func setMuted(callId: String, muted: Bool) {
+    assert(Thread.isMainThread, "CallKitManager must be called on the main thread")
+    guard let uuid = uuidByCallId[callId] else { return }
+    let action = CXSetMutedCallAction(call: uuid, muted: muted)
+    callController.request(CXTransaction(action: action), completion: nil)
+  }
+
   private func removeMapping(callId: String, uuid: UUID) {
     uuidByCallId.removeValue(forKey: callId)
     callIdByUuid.removeValue(forKey: uuid)
@@ -151,6 +158,7 @@ extension CallKitManager: CXProviderDelegate {
 
   func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
     if let callId = callIdByUuid[action.callUUID] {
+      PushManager.shared.syncCallMute(callId: callId, muted: action.isMuted)
       onCallAction?(["callId": callId, "action": "mute", "muted": action.isMuted])
     }
     action.fulfill()

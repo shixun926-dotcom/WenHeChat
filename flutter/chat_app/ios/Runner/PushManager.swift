@@ -15,6 +15,7 @@ final class PushManager: NSObject {
   private var latestVoipToken: String?
   private var pendingOpenConversationId: Int?
   private var pendingCallActions: [[String: Any]] = []
+  private var callVC: CallViewController?
 
   private var pushEnvironment: String {
     if let configured = Bundle.main.object(forInfoDictionaryKey: "APNSEnvironment") as? String,
@@ -128,12 +129,79 @@ final class PushManager: NSObject {
       if let args = call.arguments as? [String: Any],
          let callId = args["callId"] as? String {
         CallKitManager.shared.endCall(callId: callId, reason: args["reason"] as? String)
+        callVC?.close()
+        callVC = nil
+      }
+      result(nil)
+
+    case "startCallMedia":
+      guard let raw = call.arguments as? String,
+            let data = raw.data(using: .utf8),
+            let config = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        result(FlutterError(code: "bad_args", message: "通话参数无效", details: nil))
+        return
+      }
+      presentCallMedia(config: config)
+      result(nil)
+
+    case "signal":
+      if let raw = call.arguments as? String,
+         let data = raw.data(using: .utf8),
+         let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        callVC?.receive(payload)
+      }
+      result(nil)
+
+    case "closeCallMedia":
+      callVC?.close()
+      callVC = nil
+      result(nil)
+
+    case "openExternalUrl":
+      if let raw = call.arguments as? String,
+         let url = URL(string: raw),
+         url.scheme == "https" {
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
       }
       result(nil)
 
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  func syncCallMute(callId: String, muted: Bool) {
+    callVC?.setMuted(muted)
+  }
+
+  private func presentCallMedia(config: [String: Any]) {
+    callVC?.close()
+    let vc = CallViewController(config: config) { [weak self] msg in
+      guard let self = self else { return }
+      if let type = msg["type"] as? String, type == "signal", let raw = msg["raw"] as? String {
+        self.channel?.invokeMethod("signal", arguments: raw)
+      } else if let type = msg["type"] as? String, type == "closed", let id = msg["callId"] as? String {
+        self.callVC = nil
+        CallKitManager.shared.endCall(callId: id, reason: "通话已结束")
+        if let closedData = try? JSONSerialization.data(withJSONObject: ["type": "closed", "callId": id]),
+           let raw = String(data: closedData, encoding: .utf8) {
+          self.channel?.invokeMethod("signal", arguments: raw)
+        }
+      }
+    }
+    callVC = vc
+    if let root = topViewController() {
+      root.present(vc, animated: true, completion: nil)
+    }
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    var top = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
   }
 
   private func emitPushToken(kind: String, token: String) {

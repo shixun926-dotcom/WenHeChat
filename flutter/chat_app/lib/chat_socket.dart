@@ -9,6 +9,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'config.dart';
 import 'models.dart';
 
 /// 聊天 WebSocket 连接：票据换连接、心跳应答、指数退避重连。
@@ -28,7 +29,13 @@ class ChatSocket {
   final StreamController<String> _status = StreamController<String>.broadcast();
   final StreamController<int> _openConversations =
       StreamController<int>.broadcast();
+  final StreamController<UpdateInfo> _updates =
+      StreamController<UpdateInfo>.broadcast();
+  final StreamController<int> _updateProgress =
+      StreamController<int>.broadcast();
   final List<String> _pendingCallActions = [];
+  final Map<String, Map<String, dynamic>> _incomingCalls = {};
+  String? _pendingAutoAcceptCallId;
 
   static const device = MethodChannel('wenhe/chat');
   String? _callId;
@@ -38,6 +45,11 @@ class ChatSocket {
     if (Platform.isAndroid || Platform.isIOS) {
       device.setMethodCallHandler((call) async {
         if (_disposed) return;
+        if (call.method == 'updateProgress') {
+          final pct = call.arguments is num ? (call.arguments as num).toInt() : 0;
+          if (!_updateProgress.isClosed) _updateProgress.add(pct);
+          return;
+        }
         if (call.method == 'signal') {
           final frame = jsonDecode(call.arguments as String);
           if (frame['callId'] != _callId) return;
@@ -86,8 +98,23 @@ class ChatSocket {
           final action = (args['action'] ?? '').toString();
           if (id.isEmpty || action.isEmpty) return;
           if (action == 'accept' || action == 'end' || action == 'sync') {
-            if (action == 'accept') _callId = id;
-            if (action == 'end' && _callId == id) _callId = null;
+            if (action == 'accept') {
+              _callId = id;
+              if (Platform.isIOS) {
+                final info = _incomingCalls.remove(id);
+                if (info != null) {
+                  unawaited(_openIosIncomingMedia(id, info));
+                } else {
+                  _pendingAutoAcceptCallId = id;
+                }
+                return;
+              }
+            }
+            if (action == 'end') {
+              _incomingCalls.remove(id);
+              if (_pendingAutoAcceptCallId == id) _pendingAutoAcceptCallId = null;
+              if (_callId == id) _callId = null;
+            }
             final payload = jsonEncode({
               'type': 'call',
               'action': action,
@@ -134,6 +161,33 @@ class ChatSocket {
     }
   }
 
+  Future<void> _openIosIncomingMedia(String id, Map<String, dynamic> info) async {
+    try {
+      final servers = await api.iceServers();
+      if (_disposed || _callId != id) return;
+      await device.invokeMethod(
+        'startCallMedia',
+        jsonEncode({
+          'type': 'start',
+          'callId': id,
+          'conversationId': info['conversationId'] ?? 0,
+          'name': info['name'] ?? '',
+          'video': info['video'] == true,
+          'incoming': true,
+          'autoAccept': true,
+          'iceServers': servers,
+        }),
+      );
+    } catch (_) {
+      if (_callId == id) {
+        _callId = null;
+        _channel?.sink
+            .add(jsonEncode({'type': 'call', 'action': 'end', 'callId': id}));
+        device.invokeMethod('endCall', {'callId': id, 'reason': '媒体启动失败'});
+      }
+    }
+  }
+
   Future<void> startCall(int conversationId, String name, bool video,
       {String? incoming}) async {
     if (Platform.isIOS) {
@@ -143,20 +197,28 @@ class ChatSocket {
       final id = incoming ?? ApiClient.newClientMsgId();
       _callId = id;
       try {
+        final servers = await api.iceServers();
+        if (_disposed || _callId != id) return;
         await device.invokeMethod('startOutgoingCall', {
           'callId': id,
           'name': name,
           'video': video,
         });
-        _channel?.sink.add(jsonEncode({
-          'type': 'call',
-          'action': 'invite',
-          'callId': id,
-          'conversationId': conversationId,
-          'video': video,
-        }));
+        await device.invokeMethod(
+          'startCallMedia',
+          jsonEncode({
+            'type': 'start',
+            'callId': id,
+            'conversationId': conversationId,
+            'name': name,
+            'video': video,
+            'incoming': false,
+            'iceServers': servers,
+          }),
+        );
       } catch (_) {
         if (_callId == id) _callId = null;
+        device.invokeMethod('endCall', {'callId': id, 'reason': '无法启动通话'});
         throw ApiException('无法拉起系统通话界面（CallKit）');
       }
       return;
@@ -205,13 +267,24 @@ class ChatSocket {
         final conversationId = (frame['conversationId'] as num).toInt();
         final video = frame['video'] == true;
         if (Platform.isIOS) {
-          _callId = id;
-          await device.invokeMethod('reportIncomingCall', {
-            'callId': id,
+          final info = {
             'conversationId': conversationId,
             'name': name,
             'video': video,
-          });
+          };
+          _callId = id;
+          if (_pendingAutoAcceptCallId == id) {
+            _pendingAutoAcceptCallId = null;
+            await _openIosIncomingMedia(id, info);
+          } else {
+            _incomingCalls[id] = info;
+            await device.invokeMethod('reportIncomingCall', {
+              'callId': id,
+              'conversationId': conversationId,
+              'name': name,
+              'video': video,
+            });
+          }
           return;
         }
         if (api.store.alerts && Platform.isAndroid) {
@@ -224,11 +297,15 @@ class ChatSocket {
       }
     } else if (Platform.isIOS) {
       if (frame['action'] == 'end') {
+        _incomingCalls.remove(id);
+        if (_pendingAutoAcceptCallId == id) _pendingAutoAcceptCallId = null;
         if (_callId == id) _callId = null;
         await device.invokeMethod('endCall', {
           'callId': id,
           'reason': (frame['reason'] ?? '对方已挂断').toString(),
         });
+      } else if (id == _callId) {
+        await device.invokeMethod('signal', jsonEncode(frame));
       }
     } else if (id == _callId) {
       await device.invokeMethod('signal', jsonEncode(frame));
@@ -239,6 +316,8 @@ class ChatSocket {
   Stream<ChatMessage> get messages => _messages.stream;
   Stream<String> get status => _status.stream;
   Stream<int> get openConversations => _openConversations.stream;
+  Stream<UpdateInfo> get updates => _updates.stream;
+  Stream<int> get updateProgress => _updateProgress.stream;
   String get lastStatus => _lastStatus;
   bool get isConnected => _lastStatus == 'connected';
 
@@ -341,6 +420,18 @@ class ChatSocket {
       _channel?.sink.add(jsonEncode({'type': 'pong', 'ts': frame['ts']}));
       return;
     }
+    if (type == 'update') {
+      final release = frame['release'];
+      final target = Platform.isIOS ? 'ios' : 'android';
+      if (release is Map<String, dynamic> && release['platform'] == target) {
+        final info = UpdateInfo.fromJson(release, defaultHasUpdate: true);
+        if (info.isNewerThan(AppConfig.version, AppConfig.buildNumber) &&
+            !_updates.isClosed) {
+          _updates.add(info);
+        }
+      }
+      return;
+    }
     if (type == 'message') {
       final payload = frame['message'];
       if (payload is Map<String, dynamic> && !_messages.isClosed) {
@@ -385,5 +476,7 @@ class ChatSocket {
     _messages.close();
     _status.close();
     _openConversations.close();
+    _updates.close();
+    _updateProgress.close();
   }
 }

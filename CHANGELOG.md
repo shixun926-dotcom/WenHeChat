@@ -4,6 +4,25 @@
 
 ---
 
+## v0.3.2 · 2026-12-28 — 摄像头/麦克风与音视频全端适配、混合猫咪图标 & 应用内自动更新
+
+完整说明、发版示例与部署验收见 [docs/chat-0.3.2.md](docs/chat-0.3.2.md)。
+
+- **版本号**：统一升至 **`0.3.2`**（Android `0.3.2+5` / Windows `0.3.2.0`），与 `v0.3.0` / `v0.3.1` 客户端完全互通；Android 沿用相同包名与调试证书支持覆盖安装。
+- **摄像头、麦克风与音视频全端适配**：
+  - 共享 WebRTC 媒体层（`assets/rtc/`，同步至 `ios/Runner/rtc/` 并由 Windows 构建脚本打包）：统一三端桥接；默认开启回声消除/降噪/自动增益并支持首选设备 ID；`OverconstrainedError` 自动回退；摄像头缺失/占用/被拒时自动降级语音通话并提示原因；新增前后摄/多摄像头无缝切换（`replaceTrack`）、扬声器切换、CallKit 静音同步、`autoAccept`、8 秒断线宽限及安全区适配。
+  - Windows：`Program.cs` 明确放行本源摄像头/麦克风权限；设置页新增「摄像头与麦克风检测」面板（设备枚举、保存默认设备、实时预览与音量条）。
+  - Android：`CallWindow.kt` 接入 `MODE_IN_COMMUNICATION`、音频焦点、扬声器/听筒切换（兼容 API 31+ / 低版本）与退出恢复；拒摄像头但允麦克风时仅放行音频降级语音。
+  - iOS：新增 `CallViewController.swift`（`WKURLSchemeHandler` + `wenhecall://localhost/` + iOS 15+ 媒体权限放行 + `iOSCall` 桥接），与 `CallKitManager` 双向同步静音及挂断；`chat_socket.dart` 补齐去电拉起与冷启动来电 `autoAccept`（待 `pc` 就绪再发 `accept`）。
+- **Windows `.exe` 混合格式猫咪图标**：`desktop/chat/build.ps1` 升级为 `16–128px` 32bpp DIB BMP（含 Alpha 与 AND 掩码）+ `256px` PNG 混合格式 Win32 ICO，兼容各类资源管理器与任务栏缓存（修复 128px AND 掩码数组越界）。
+- **应用内更新推送、校验与下载安装**：
+  - 服务端（零新增依赖）：新增 `ChatUpdateService`、`ChatUpdateEvent`、公开 `GET /api/chat/update` 与管理端 `POST /api/chat/admin/release`（校验 `X-Chat-Admin-Token`、HTTPS、SemVer 与 64 位 SHA-256，原子写入 `./data/chat-updates.json`），并通过 WebSocket 实时广播 `update` 事件。
+  - Windows：启动/登录自动检查、设置页「检查更新」、实时接收 WS 弹窗及 `force` 强制更新；原生支持 TLS 1.2 + 代理下载、进度条、SHA-256 校验、zip 校验与临时脚本退出覆盖重启。
+  - Android / Flutter：新增 `REQUEST_INSTALL_PACKAGES`、`FileProvider`、`MainActivity.kt` `downloadUpdate` 通道与 `UpdateDialog`；iOS 点击跳转外部 `https://` 更新链接。
+- **线上部署与验证**：已部署至 `wenheblue.cn`（备份于 `/opt/wenheblue/backups/chat032-20261228114508/`），`OPTIONS / GET /api/chat/update`、`POST /api/chat/admin/release` 无效令牌拦截、`/api/chat/rtc`、首页与 `/ws/chat` 均验收通过；服务端 `mvn package` **27/27**、Flutter `flutter test` **5 通过 / 1 可选跳过**、Windows WebView2 实测加载正常；macOS / Xcode 编译签名与真机音视频/蓝牙路由待后续实测。
+
+---
+
 ## v0.3.1 · 2026-12-28 — iOS APNs 消息推送、PushKit/CallKit 来电唤醒 & MySQL 索引修复
 
 完整说明与验收见 [docs/chat-0.3.1.md](docs/chat-0.3.1.md) 和 [docs/ios-apns-callkit.md](docs/ios-apns-callkit.md)。

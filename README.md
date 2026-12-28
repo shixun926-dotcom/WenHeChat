@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.3.1-087e71.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.2-087e71.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
@@ -27,9 +27,11 @@
 
 **WenHeChat** 直接复用现有 Spring Boot 网站的账号体系（手机号 / 邮箱一键登录），用极致精简的工程实现双端体验：
 
-- 🪟 **超轻量 Windows 桌面端**：基于 .NET Framework 4.8 + 系统自带 WebView2，核心压缩包仅 **~630 KB**，双击即用，无需随包塞进几百 MB 的浏览器内核。
-- 📱 **原生体验 Android 客户端**：基于 Flutter 构建，克制的 Slate 单色系设计规范，支持消息分页、未读角标、后台定时提醒与系统级文件保存。
-- 🐱 **全新猫咪视觉与统一品牌**：`v0.3.0` 全端统一更名为 **WenHeChat**，涵盖 Windows 7 档圆角 ICO、Android 自适应图标与通知大图、iOS 15 档无透明 AppIcon 及全端应用内图标。
+- 🪟 **超轻量 Windows 桌面端**：基于 .NET Framework 4.8 + 系统自带 WebView2，核心压缩包仅 **~639 KB**，双击即用，无需随包塞进几百 MB 的浏览器内核。
+- 📱 **原生体验 Android 客户端**：基于 Flutter 构建，克制的 Slate 单色系设计规范，支持消息分页、未读角标、后台定时提醒、系统级文件保存与**应用内版本更新**。
+- 🎥 **全端音视频深度适配**：共享 WebRTC 媒体层支持回声消除/降噪/自动增益、摄像头前后/多设备无缝切换、扬声器/听筒路由、摄像头缺失自动降级语音通话、Windows 本地设备自检与 iOS `WKWebView` 媒体容器。
+- 🐱 **全新猫咪视觉与混合图标**：全端统一为 **WenHeChat** 猫咪 Logo，`v0.3.2` 升级 Windows `.exe` 为 **6 档 32bpp DIB BMP + 256px PNG 混合格式 Win32 ICO**，兼容各类资源管理器与任务栏缓存视图。
+- 🔄 **应用内自动更新推送**：`v0.3.2` 起内置版本清单、WebSocket 实时发版广播、主/备镜像下载、**严格 SHA-256 校验** 与 Windows/Android 原生覆盖升级流程（iOS 跳转 HTTPS 链接）。
 - 🔒 **私密与可控**：所有聊天附件落在静态站点之外并逐次校验会话成员身份；WebSocket 采用**一次性短期票据**握手，长期 Token 不入 URL；支持一键切换「全站注册用户开放 / 严格白名单准入」。
 
 ---
@@ -53,12 +55,13 @@
 | 实时消息与历史分页 | ✅ | ✅ | WebSocket 心跳保活、指数退避重连、未读数同步、`clientMsgId` 幂等去重 |
 | 图片消息与全屏预览 | ✅ | ✅ | 沿用现有 OSS 图片通道，支持缩放预览 |
 | **私密文件收发（1 B – 20 MiB）** | ✅ | ✅ | 服务端磁盘独立存储，下载时再次校验登录、准入与会话成员身份 |
-| **1v1 语音 / 视频通话** | ✅ | ✅ | WebRTC 端对端媒体，服务端仅承载信令；多设备同时在线时先接听者独占通话 |
+| **1v1 语音 / 视频通话** | ✅ | ✅ | WebRTC 端对端媒体 + 回声消除/降噪/自动增益、摄像头切换/降级语音、扬声器路由、设备自检与 8 秒断线宽限 |
+| **应用内版本更新** | ✅ 自动重启 | ✅ 自动拉起安装器 | 启动/登录检查 + WS 实时推送 + 备用镜像 + 严格 SHA-256 校验（iOS 跳转外部 HTTPS 更新页） |
 | **HTTP 代理与网络诊断** | ✅ | ✅ | 桌面端留空走系统代理并内置只读 CORS/版本诊断；安卓留空直连 |
 | **新消息通知** | ✅ 托盘 | ✅ 实时 + 后台 | 安卓后台约每 15 分钟检查未读（通知不展示正文，保护隐私） |
 | **授权白名单管理** | ✅ | ✅ | 应用内输入独立管理员令牌管理成员，严格模式下移除后实时踢下线 |
 | **统一昵称同步** | ✅ | ✅ | 修改后同步到网站与聊天，历史消息保留发送时原昵称 |
-| **iOS APNs & CallKit** | — | — | 代码已就绪（`PushManager` / `CallKitManager`），待 macOS/Xcode 签名与补齐媒体层 |
+| **iOS APNs / CallKit / 媒体层** | — | — | `PushManager` / `CallKitManager` / `CallViewController` 代码已就绪，待 macOS/Xcode 签名与真机验收 |
 
 ---
 
@@ -82,11 +85,12 @@ flowchart LR
         REST["ChatController<br/>REST API"]
         WS["ChatWebSocketHandler<br/>一次性票据 + 心跳 + 广播"]
         CALL["ChatCalls<br/>单节点通话信令"]
+        UPD["ChatUpdateService<br/>版本清单与发版推送"]
         SVC["ChatService<br/>会话 / 权限 / 附件鉴权"]
     end
 
-    DB[("MySQL<br/>5 张 chat_* 表")]
-    FS[("私有附件目录<br/>data/chat-files/")]
+    DB[("MySQL<br/>6 张 chat_* 表")]
+    FS[("私有附件与更新清单<br/>data/chat-files/ · chat-updates.json")]
     REDIS[("Redis（可选）<br/>WS 票据 / 限流")]
 
     WIN --> RTC
@@ -97,6 +101,8 @@ flowchart LR
     NGINX --> WS
     REST --> SVC
     WS --> CALL
+    WS --> UPD
+    REST --> UPD
     WS --> SVC
     SVC --> DB
     SVC --> FS
@@ -117,12 +123,13 @@ flowchart LR
 
 | 版本 | 发布时间 | 定位 | 关键更新 |
 |---|---|---|---|
+| **v0.3.2** | `2026-12-28` | 音视频适配 & 应用内更新 | 共享 WebRTC 媒体层升级（回声消除/降噪/自动增益、摄像头切换、降级语音、扬声器路由与断线宽限）；Windows 设备自检面板与 **6 档 DIB + 256px PNG 混合猫咪 ICO**；Android `AudioManager` 路由与 `FileProvider` 安装器；iOS `CallViewController`（`WKURLSchemeHandler` + CallKit 双向静音）；服务端与全端内置**应用内版本更新推送、SHA-256 校验与下载安装**（Android `versionCode=5`）。 |
 | **v0.3.1** | `2026-12-28` | iOS 推送与来电唤醒 | 新增 **iOS APNs 常规消息推送**（隐私安全不带正文 + 未读角标）与 **PushKit + CallKit 来电唤醒** 全链路（JDK 21 HTTP/2 ES256 `.p8` 客户端、设备令牌管理与换号覆盖、离线待接重放/`sync`）；修复 MySQL 5.7 联合唯一索引 767 字节限制（改用 `ascii` 索引）；同步升级客户端至 `0.3.1`（Android `versionCode=4`）。 |
 | **v0.3.0** | `2026-12-28` | 跨端正式版 & 品牌升级 | 统一更名 **WenHeChat** 与全端猫咪 Logo；新增 **Windows x64 桌面端**；新增 **20 MiB 私密文件消息**、**WebRTC 语音/视频通话**、**昵称同步**、**HTTP 代理**、**安卓后台未读提醒**、**白名单实时吊销**；修复 PC/安卓多处隐患并完成线上 `wenheblue.cn` 部署验收。 |
 | **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
 | **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
 
-> **向后兼容性**：`v0.3.1` 与 `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。
+> **向后兼容性**：`v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。从 `v0.3.2` 开始，客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
 
 ---
 
@@ -138,9 +145,9 @@ WenHeChat/
 │   └── logo.png                  # 猫咪品牌 Logo (512×512)
 ├── desktop/
 │   └── chat/                     # Windows x64 客户端 (.NET 4.8 + WebView2)
-│       ├── Program.cs            # 窗口容器、托盘通知、代理与只读 CORS 诊断
-│       ├── build.ps1             # 校验 WebView2 SDK、生成 7 档 ICO 并编译打包
-│       └── web/                  # 登录、会话、消息、设置与授权管理界面
+│       ├── Program.cs            # 窗口容器、托盘通知、代理、CORS 诊断与原生自动更新
+│       ├── build.ps1             # 校验 WebView2 SDK、生成混合猫咪 ICO 并编译打包
+│       └── web/                  # 登录、会话、消息、设备自检、设置与更新弹窗界面
 ├── flutter/
 │   └── chat_app/                 # Flutter Android / iOS 客户端
 │       ├── lib/                  # API、WebSocket、本地存储与全套页面/组件
@@ -148,10 +155,11 @@ WenHeChat/
 │       ├── ios/                  # Xcode 工程、Info.plist 与 15 档猫咪 AppIcon
 │       └── test/                 # 代理校验、配置与可选联调测试
 ├── server-chat-module/           # Spring Boot 聊天服务端核心模块（源码摘录）
-│   ├── schema-chat.sql           # 5 张 chat_* MySQL 表结构
-│   ├── src/main/                 # ChatService / ChatController / ChatWebSocketHandler / ChatCalls
-│   └── src/test/                 # 集成测试与多设备通话信令测试
+│   ├── schema-chat.sql           # 6 张 chat_* MySQL 表结构
+│   ├── src/main/                 # ChatService / ApnsClient / ChatUpdateService / WS / Calls
+│   └── src/test/                 # 集成、APNs、更新清单与多设备通话信令测试
 ├── docs/
+│   ├── chat-0.3.2.md             # v0.3.2 音视频适配、混合图标、应用内更新与发版指南
 │   ├── chat-0.3.1.md             # v0.3.1 更新说明、部署状态与验收清单
 │   ├── ios-apns-callkit.md       # iOS APNs 与 PushKit/CallKit 配置指南
 │   ├── chat-0.3.0.md             # 基础安装、环境变量、部署与回退手册
@@ -172,7 +180,7 @@ WenHeChat/
 ./desktop/chat/build.ps1
 ```
 
-脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 7 档圆角 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.1-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
+脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 6 档 DIB BMP + 256px PNG 混合格式 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.2-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
 
 ### 2. Android 客户端测试与构建
 
@@ -205,6 +213,7 @@ flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
 | `CHAT_REQUIRE_WHITELIST` | `false`（默认，全站注册用户可用）/ `true`（仅白名单成员可用） |
 | `CHAT_ADMIN_TOKEN` | 独立管理员令牌，留空则关闭白名单管理接口（切勿打包到客户端） |
 | `CHAT_FILE_DIR` | 私有附件目录（需运行用户如 `www-data` 可写，远离静态站点目录） |
+| `CHAT_UPDATE_MANIFEST` | 可选，应用内更新清单 JSON 路径（默认 `./data/chat-updates.json`，需 `www-data` 可写） |
 | `CHAT_STUN_URL` / `CHAT_TURN_URL` | 可选音视频穿透/中继地址 |
 | `CHAT_TURN_USER` / `CHAT_TURN_PASSWORD` | 可选 TURN 凭证（仅配置受限中继凭证） |
 | `CHAT_APNS_ENABLED` | `false`（默认）/ `true` 开启 iOS APNs 消息推送与 PushKit VoIP 来电唤醒 |
@@ -220,8 +229,8 @@ flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
 仓库内已包含 Flutter `ios/Runner` 工程，并已同步 **`WenHeChat`** 显示名与全部 **15 档无透明通道猫咪 AppIcon**。登录、会话、联系人、历史分页、代理与权限管理均可直接复用，后续在 macOS / Xcode 环境中补齐以下能力即可出包：
 
 - [x] Swift 端接入 APNs 消息推送、PushKit VoIP 唤醒与 CallKit 系统级来电界面（`PushManager.swift` / `CallKitManager.swift`，待 macOS 签名与真机验收）
+- [x] iOS 音视频媒体层（`CallViewController.swift` + `ios/Runner/rtc/`，`WKURLSchemeHandler` 安全上下文，待 macOS 编译签名与真机验收）
 - [ ] Swift 端文件选择与导出通道（对齐 Android `wenhe/chat` MethodChannel）
-- [ ] iOS 音视频媒体层（`WKWebView` 复用 `assets/rtc/` 或 `flutter_webrtc`）
 - [ ] 正式签名与 TestFlight 分发流程
 - [ ] 多实例部署场景下的跨节点消息与通话信令路由（当前通话信令与实时连接在单进程内维护）
 

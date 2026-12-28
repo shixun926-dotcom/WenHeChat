@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../chat_socket.dart';
+import '../config.dart';
 import '../models.dart';
 import '../utils/ui.dart';
+import '../widgets/update_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.api, required this.socket});
@@ -126,6 +128,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   : '后台定期检查未读消息，通知不显示正文'),
               value: alerts,
               onChanged: busy ? null : (v) => setState(() => alerts = v)),
+        const Divider(height: 34),
+        ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.system_update_outlined),
+            title: const Text('检查更新'),
+            subtitle: const Text('当前版本 v${AppConfig.version}'),
+            onTap: busy
+                ? null
+                : () => run(() async {
+                      final info = await widget.api.checkUpdate();
+                      if (!mounted) return;
+                      if (info.hasUpdate) {
+                        await showUpdateDialog(
+                          context,
+                          info: info,
+                          socket: widget.socket,
+                          proxy: widget.api.store.proxy,
+                        );
+                      } else {
+                        showAppSnack(context, '当前已是最新版本 v${AppConfig.version}');
+                      }
+                    })),
         const Divider(height: 34),
         ListTile(
             contentPadding: EdgeInsets.zero,

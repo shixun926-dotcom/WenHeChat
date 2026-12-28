@@ -14,6 +14,7 @@ import '../widgets/app_avatar.dart';
 import '../widgets/contacts_sheet.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/sheet_parts.dart';
+import '../widgets/update_dialog.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
@@ -36,6 +37,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   StreamSubscription<ChatMessage>? _messageSub;
   StreamSubscription<String>? _statusSub;
   StreamSubscription<int>? _openConvSub;
+  StreamSubscription<UpdateInfo>? _updateSub;
+  String? _shownUpdateVersion;
   Timer? _reloadTimer;
   Timer? _searchDebounce;
 
@@ -94,9 +97,32 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       if (value == 'connected') _load();
       if (value == 'revoked') _logout();
     });
+    _updateSub = socket.updates.listen(_promptUpdate);
     _searchController.addListener(_onSearchChanged);
     _load();
     socket.connect();
+    unawaited(_checkForUpdate());
+  }
+
+  Future<void> _checkForUpdate() async {
+    try {
+      final info = await api.checkUpdate();
+      if (mounted && info.hasUpdate) _promptUpdate(info);
+    } catch (_) {
+      // 静默忽略启动更新检查失败，避免打断正常聊天。
+    }
+  }
+
+  void _promptUpdate(UpdateInfo info) {
+    if (!mounted || _leaving || info.latestVersion.isEmpty) return;
+    if (_shownUpdateVersion == info.latestVersion) return;
+    _shownUpdateVersion = info.latestVersion;
+    showUpdateDialog(
+      context,
+      info: info,
+      socket: socket,
+      proxy: widget.store.proxy,
+    );
   }
 
   @override
@@ -107,6 +133,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     _messageSub?.cancel();
     _statusSub?.cancel();
     _openConvSub?.cancel();
+    _updateSub?.cancel();
     _searchController.dispose();
     socket.dispose();
     super.dispose();

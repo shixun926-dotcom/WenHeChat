@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:chat_app/api.dart';
 import 'package:chat_app/chat_socket.dart';
+import 'package:chat_app/models.dart';
 import 'package:chat_app/store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -82,6 +83,65 @@ void main() {
     expect(seen.first, contains('"tokenKind":"voip"'));
     expect(seen.last,
         startsWith('DELETE /api/chat/push/devices?tokenKind=voip&deviceToken='));
+  });
+
+  test('UpdateInfo parses JSON, compares versions/builds, and checkUpdate calls public endpoint',
+      () async {
+    final info = UpdateInfo.fromJson({
+      'platform': 'android',
+      'latestVersion': '0.3.3',
+      'latestBuild': 6,
+      'force': true,
+      'releaseNotes': '新版本说明',
+      'downloadUrl': 'https://example.com/WenHeChat.apk',
+      'mirrorUrl': 'https://mirror.example.com/WenHeChat.apk',
+      'sha256': 'a' * 64,
+      'sizeBytes': 1024,
+    }, defaultHasUpdate: true);
+    expect(info.hasUpdate, isTrue);
+    expect(info.force, isTrue);
+    expect(info.isNewerThan('0.3.2', 5), isTrue);
+    expect(info.isNewerThan('0.3.3', 6), isFalse);
+    expect(info.isNewerThan('0.3.2', 0), isTrue);
+    expect(info.isNewerThan('0.4.0', 0), isFalse);
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String>[];
+    final sub = server.listen((req) async {
+      seen.add('${req.method} ${req.uri}');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'code': 0,
+        'data': {
+          'hasUpdate': true,
+          'platform': 'android',
+          'latestVersion': '0.3.3',
+          'latestBuild': 6,
+          'force': false,
+          'releaseNotes': '测试更新',
+          'downloadUrl': 'https://example.com/app.apk',
+          'mirrorUrl': '',
+          'sha256': 'b' * 64,
+          'sizeBytes': 2048,
+          'publishedAt': '2026-12-28T04:00:00Z',
+        }
+      }));
+      await req.response.close();
+    });
+    addTearDown(sub.cancel);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = AuthStore();
+    await store.init();
+    final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
+    final result = await api.checkUpdate();
+    expect(result.hasUpdate, isTrue);
+    expect(result.latestVersion, '0.3.3');
+    expect(result.sha256, 'b' * 64);
+    expect(seen.single, startsWith('GET /api/chat/update?platform='));
+    expect(seen.single, contains('currentVersion=0.3.2'));
+    expect(seen.single, contains('build=5'));
   });
 
   test('HTTP client sends authenticated requests through the configured proxy',

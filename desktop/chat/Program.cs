@@ -1,7 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -9,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.2.0")]
 [assembly: System.Reflection.AssemblyTitle("WenHeChat")]
 [assembly: System.Reflection.AssemblyProduct("WenHeChat")]
 
@@ -117,6 +120,138 @@ sealed class ChatWindow : Form
         }
     }
 
+    bool updating = false;
+
+    static string ComputeSha256(string filePath)
+    {
+        using (var sha = SHA256.Create())
+        using (var stream = File.OpenRead(filePath)) {
+            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    static bool ValidHttpsUrl(string value)
+    {
+        Uri uri;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out uri)) return false;
+        return uri.Scheme == "https" && uri.Host != "" && uri.UserInfo == "";
+    }
+
+    static string EscapePsSingle(string value)
+    {
+        return value.Replace("'", "''");
+    }
+
+    async Task DownloadAndApplyUpdate(CoreWebView2 core, string url, string expectedSha, string version, string proxy)
+    {
+        if (updating) {
+            core.PostWebMessageAsString("updateError:已有更新正在下载中");
+            return;
+        }
+        if (!ValidHttpsUrl(url) || !Regex.IsMatch(expectedSha, @"\A[0-9a-fA-F]{64}\z")
+            || !Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z")) {
+            core.PostWebMessageAsString("updateError:更新包参数无效，已中止下载");
+            return;
+        }
+        updating = true;
+        string tempZip = Path.Combine(Path.GetTempPath(), "WenHeChat-update-" + version + ".zip");
+        string stageDir = Path.Combine(Path.GetTempPath(), "WenHeChat-update-" + version);
+        try {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+            if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true);
+
+            core.PostWebMessageAsString("updateProgress:0");
+            string actualSha = await Task.Run(() => {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 60000;
+                req.AllowAutoRedirect = true;
+                req.UserAgent = "WenHeChat-Updater/0.3.2";
+                if (proxy != "") req.Proxy = new WebProxy("http://" + proxy);
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var input = resp.GetResponseStream())
+                using (var output = File.Create(tempZip)) {
+                    long total = resp.ContentLength;
+                    byte[] buf = new byte[32768];
+                    long readTotal = 0;
+                    int lastPct = -1;
+                    int n;
+                    while ((n = input.Read(buf, 0, buf.Length)) > 0) {
+                        output.Write(buf, 0, n);
+                        readTotal += n;
+                        if (total > 0) {
+                            int pct = (int)Math.Min(99, (readTotal * 100L) / total);
+                            if (pct != lastPct && (pct - lastPct >= 2 || pct == 99)) {
+                                lastPct = pct;
+                                int reportPct = pct;
+                                BeginInvoke(new Action(() => {
+                                    if (!IsDisposed && browser != null && browser.CoreWebView2 == core) {
+                                        try { core.PostWebMessageAsString("updateProgress:" + reportPct); } catch { }
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                }
+                return ComputeSha256(tempZip);
+            });
+
+            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase)) {
+                try { File.Delete(tempZip); } catch { }
+                core.PostWebMessageAsString("updateError:安装包 SHA-256 校验失败，已删除文件");
+                return;
+            }
+
+            await Task.Run(() => ZipFile.ExtractToDirectory(tempZip, stageDir));
+            if (!File.Exists(Path.Combine(stageDir, "WenHeChat.exe"))) {
+                try { File.Delete(tempZip); Directory.Delete(stageDir, true); } catch { }
+                core.PostWebMessageAsString("updateError:更新包缺少 WenHeChat.exe，已取消安装");
+                return;
+            }
+
+            core.PostWebMessageAsString("updateProgress:100");
+            core.PostWebMessageAsString("updateReady:" + version);
+
+            var confirm = MessageBox.Show(this,
+                "WenHeChat v" + version + " 已下载并通过 SHA-256 安全校验。\n是否立即退出并重启完成更新？",
+                "WenHeChat 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (confirm != DialogResult.Yes) return;
+
+            string scriptPath = Path.Combine(Path.GetTempPath(), "WenHeChat-apply-" + version + ".ps1");
+            int pid = Process.GetCurrentProcess().Id;
+            string appDir = Application.StartupPath;
+            string exePath = Path.Combine(appDir, "WenHeChat.exe");
+            string ps =
+                "$pidToWait = " + pid + "\r\n" +
+                "while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }\r\n" +
+                "Copy-Item -Path '" + EscapePsSingle(stageDir) + "\\*' -Destination '" + EscapePsSingle(appDir) + "' -Recurse -Force\r\n" +
+                "Start-Process -FilePath '" + EscapePsSingle(exePath) + "'\r\n" +
+                "Remove-Item -Path '" + EscapePsSingle(tempZip) + "' -Force -ErrorAction SilentlyContinue\r\n" +
+                "Remove-Item -Path '" + EscapePsSingle(stageDir) + "' -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+                "Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n";
+            File.WriteAllText(scriptPath, ps, new UTF8Encoding(false));
+
+            var psi = new ProcessStartInfo {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            Process.Start(psi);
+            Application.Exit();
+        } catch (Exception ex) {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true); } catch { }
+            if (!IsDisposed && browser != null && browser.CoreWebView2 == core) {
+                try { core.PostWebMessageAsString("updateError:下载更新失败：" + ex.Message.Replace("\r", " ").Replace("\n", " ")); } catch { }
+            }
+        } finally {
+            updating = false;
+        }
+    }
+
     async Task Open(string proxy)
     {
         if (!Valid(proxy)) proxy = "";
@@ -144,10 +279,10 @@ sealed class ChatWindow : Form
             core.NavigationStarting += (s, e) => { e.Cancel = !e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal); };
             core.NewWindowRequested += (s, e) => { e.Handled = true; };
             core.PermissionRequested += (s, e) => {
-                if (!e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal)
-                    || (e.PermissionKind != CoreWebView2PermissionKind.Camera &&
-                        e.PermissionKind != CoreWebView2PermissionKind.Microphone))
-                    e.State = CoreWebView2PermissionState.Deny;
+                bool allowed = e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal)
+                    && (e.PermissionKind == CoreWebView2PermissionKind.Camera ||
+                        e.PermissionKind == CoreWebView2PermissionKind.Microphone);
+                e.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
             core.WebMessageReceived += async (s, e) => {
                 if (e.Source != Origin + "/index.html" || view != browser) return;
@@ -156,6 +291,11 @@ sealed class ChatWindow : Form
                     tray.ShowBalloonTip(4000, "WenHeChat", msg.Substring(7), ToolTipIcon.Info);
                 } else if (msg.StartsWith("proxy:") && Valid(msg.Substring(6))) {
                     try { await Open(msg.Substring(6)); } catch (Exception ex) { Report(ex); }
+                } else if (msg.StartsWith("update:")) {
+                    string[] parts = msg.Substring(7).Split('|');
+                    if (parts.Length == 3) {
+                        await DownloadAndApplyUpdate(core, parts[0], parts[1], parts[2], activeProxy);
+                    }
                 } else if (msg.StartsWith("diagnose:")) {
                     string target = msg.Substring(9);
                     string route = activeProxy;

@@ -1,4 +1,6 @@
 'use strict';
+const APP_VERSION = '0.3.2';
+const APP_BUILD = 5;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -6,6 +8,7 @@ const selected = new Map(), drafts = new Map(), entries = new Map();
 let server, token, user, restricted, ws, retry, alertTimer, queryTimer, pendingCall;
 let rooms = [], current, generation = 0, loadId = 0, roomRequest = 0;
 let hasMore = false, reading = 0, reconnects = 0, looking = 0;
+let pendingUpdate = null, avStream = null, avAudioCtx = null, avMeterTimer = null;
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -128,6 +131,7 @@ $('login').onsubmit = handle(async e => {
     $('app').hidden = false;
     await refresh();
     connect();
+    checkUpdate(false).catch(() => {});
     const count = rooms.reduce((total,r)=>total+r.unread,0);
     if (count) toast('你有 ' + count + ' 条未读消息');
   } catch (err) {
@@ -176,6 +180,10 @@ async function connect() {
       const f = JSON.parse(e.data);
       if (f.type === 'ping') return ws.send(JSON.stringify({type:'pong',ts:f.ts}));
       if (f.type === 'revoked') { logout(); return toast('聊天权限已被撤销'); }
+      if (f.type === 'update' && f.release?.platform === 'windows') {
+        handleIncomingUpdate(f.release);
+        return;
+      }
       if (f.type === 'connected') {
         ws.send(JSON.stringify({type:'call',action:'ready'}));
         reconnects = 0;
@@ -465,6 +473,8 @@ function lock() {
 }
 $('settings').onclose = ()=>{
   $('management').open = false;
+  $('avTest').open = false;
+  stopAvTest();
   $('alerts').checked = localStorage.alerts !== 'off';
   lock();
 };
@@ -519,7 +529,9 @@ async function openCall(invite, video) {
   const config = {
     type:'start',callId:invite?.callId || crypto.randomUUID(),incoming:!!invite,
     conversationId:invite?.conversationId ?? current.id, name:invite?.name ?? current.displayName,
-    video:invite?.video ?? video
+    video:invite?.video ?? video,
+    audioDeviceId: localStorage.audioDeviceId || '',
+    videoDeviceId: localStorage.videoDeviceId || ''
   };
   pendingCall = config;
   try {
@@ -541,3 +553,173 @@ window.addEventListener('message',e=>{
   else if (data.type === 'call' && data.callId === pendingCall.callId && ws?.readyState === WebSocket.OPEN)
     ws.send(JSON.stringify(data));
 });
+
+/* ---------- 摄像头与麦克风检测及默认设备 ---------- */
+function stopAvTest() {
+  if (avMeterTimer) { cancelAnimationFrame(avMeterTimer); avMeterTimer = null; }
+  if (avAudioCtx) { avAudioCtx.close().catch(() => {}); avAudioCtx = null; }
+  if (avStream) { avStream.getTracks().forEach(t => t.stop()); avStream = null; }
+  $('avPreview').srcObject = null;
+  $('avPreview').hidden = true;
+  $('micMeter').hidden = true;
+  $('micLevel').style.width = '0%';
+  $('avToggle').textContent = '开始检测';
+}
+async function listAvDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const list = await navigator.mediaDevices.enumerateDevices();
+  const fill = (select, kind, saved) => {
+    const opts = list.filter(d => d.kind === kind).map((d, i) => {
+      const o = node('option', d.label || (kind === 'audioinput' ? '麦克风 ' : '摄像头 ') + (i + 1));
+      o.value = d.deviceId;
+      return o;
+    });
+    const def = node('option', '系统默认');
+    def.value = '';
+    select.replaceChildren(def, ...opts);
+    if (saved && [...select.options].some(o => o.value === saved)) select.value = saved;
+  };
+  fill($('micSelect'), 'audioinput', localStorage.audioDeviceId || '');
+  fill($('camSelect'), 'videoinput', localStorage.videoDeviceId || '');
+}
+$('avTest').ontoggle = handle(async () => {
+  if ($('avTest').open) await listAvDevices();
+  else stopAvTest();
+});
+click('avSave', () => {
+  localStorage.audioDeviceId = $('micSelect').value;
+  localStorage.videoDeviceId = $('camSelect').value;
+  toast('已保存默认音视频设备');
+});
+click('avToggle', async () => {
+  if (avStream) { stopAvTest(); $('avStatus').textContent = ''; return; }
+  $('avStatus').textContent = '正在打开设备…';
+  const audioOpt = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if ($('micSelect').value) audioOpt.deviceId = { exact: $('micSelect').value };
+  const videoOpt = $('camSelect').value ? { deviceId: { exact: $('camSelect').value } } : true;
+  let gotVideo = true;
+  try {
+    avStream = await navigator.mediaDevices.getUserMedia({ audio: audioOpt, video: videoOpt });
+  } catch (err) {
+    if (err.name === 'NotFoundError' || err.name === 'NotReadableError') {
+      avStream = await navigator.mediaDevices.getUserMedia({ audio: audioOpt, video: false });
+      gotVideo = false;
+    } else {
+      $('avStatus').textContent = err.name === 'NotAllowedError'
+        ? '请允许访问麦克风和摄像头' : '打开设备失败：' + err.message;
+      throw err;
+    }
+  }
+  await listAvDevices();
+  if (gotVideo) {
+    $('avPreview').srcObject = avStream;
+    $('avPreview').hidden = false;
+  }
+  $('micMeter').hidden = false;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (Ctx && avStream.getAudioTracks().length) {
+    avAudioCtx = new Ctx();
+    const src = avAudioCtx.createMediaStreamSource(avStream);
+    const analyser = avAudioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const draw = () => {
+      if (!avStream) return;
+      analyser.getByteTimeDomainData(data);
+      let max = 0;
+      for (const v of data) max = Math.max(max, Math.abs(v - 128));
+      $('micLevel').style.width = Math.min(100, Math.round((max / 64) * 100)) + '%';
+      avMeterTimer = requestAnimationFrame(draw);
+    };
+    draw();
+  }
+  $('avStatus').textContent = gotVideo ? '检测中：摄像头与麦克风均正常' : '检测中：麦克风正常（未检测到可用摄像头）';
+  $('avToggle').textContent = '停止检测';
+});
+
+/* ---------- 应用内版本更新检查与下载 ---------- */
+function formatSize(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.round(bytes / 1024) + ' KB';
+}
+function isNewerBuild(release) {
+  if (release.latestBuild && release.latestBuild > APP_BUILD) return true;
+  if (release.latestBuild && release.latestBuild <= APP_BUILD) return false;
+  const pa = String(release.latestVersion || '0.0.0').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = APP_VERSION.split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+function showUpdateDialog(info) {
+  pendingUpdate = info;
+  $('updateTitle').textContent = '发现新版本 v' + info.latestVersion;
+  const size = formatSize(info.sizeBytes);
+  $('updateMeta').textContent = '当前 v' + APP_VERSION + ' → 最新 v' + info.latestVersion + (size ? ' · ' + size : '');
+  $('updateNotes').textContent = info.releaseNotes || '包含体验改进与问题修复。';
+  $('updateMirror').hidden = !info.mirrorUrl;
+  $('updateClose').hidden = Boolean(info.force);
+  $('updateBarWrap').hidden = true;
+  $('updateBar').value = 0;
+  $('updateState').textContent = '';
+  $('updateStart').disabled = $('updateMirror').disabled = false;
+  if (!$('updateDialog').open) $('updateDialog').showModal();
+}
+function handleIncomingUpdate(release) {
+  if (!isNewerBuild(release)) return;
+  notify('WenHeChat 发现新版本 v' + release.latestVersion);
+  showUpdateDialog(release);
+}
+async function checkUpdate(manual) {
+  const base = server || $('server').value.trim();
+  if (!base) return;
+  const res = await fetch(base.replace(/\/+$/, '') + '/api/chat/update?platform=windows&currentVersion=' +
+    encodeURIComponent(APP_VERSION) + '&build=' + APP_BUILD, { cache: 'no-store' });
+  const payload = await res.json().catch(() => null);
+  if (!res.ok || !payload || payload.code !== 0) {
+    if (manual) throw Error('检查更新失败，请稍后重试');
+    return;
+  }
+  const info = payload.data;
+  if (info.hasUpdate) {
+    showUpdateDialog(info);
+  } else if (manual) {
+    toast('当前已是最新版本 v' + APP_VERSION);
+  }
+}
+function startNativeUpdate(useMirror) {
+  if (!pendingUpdate) return;
+  const url = useMirror ? pendingUpdate.mirrorUrl : pendingUpdate.downloadUrl;
+  if (!host) throw Error('请在 Windows 客户端内执行自动更新');
+  if (!url || !pendingUpdate.sha256) throw Error('更新信息不完整，无法校验安装包');
+  $('updateBarWrap').hidden = false;
+  $('updateBar').value = 0;
+  $('updateState').textContent = '正在下载并校验安装包…';
+  $('updateStart').disabled = $('updateMirror').disabled = true;
+  host.postMessage('update:' + url + '|' + pendingUpdate.sha256 + '|' + pendingUpdate.latestVersion);
+}
+if (host) {
+  host.addEventListener('message', e => {
+    if (typeof e.data !== 'string') return;
+    if (e.data.startsWith('updateProgress:')) {
+      const pct = parseInt(e.data.slice(15), 10) || 0;
+      $('updateBarWrap').hidden = false;
+      $('updateBar').value = pct;
+      $('updateState').textContent = pct >= 100 ? '下载完成，正在校验 SHA-256…' : '正在下载… ' + pct + '%';
+    } else if (e.data.startsWith('updateReady:')) {
+      $('updateBar').value = 100;
+      $('updateState').textContent = '校验通过，等待确认重启更新';
+      $('updateStart').disabled = $('updateMirror').disabled = false;
+    } else if (e.data.startsWith('updateError:')) {
+      $('updateState').textContent = e.data.slice(12);
+      $('updateStart').disabled = $('updateMirror').disabled = false;
+      toast(e.data.slice(12), 5200);
+    }
+  });
+}
+$('updateDialog').oncancel = e => { if (pendingUpdate?.force) e.preventDefault(); };
+click('checkUpdate', () => checkUpdate(true));
+click('updateStart', () => startNativeUpdate(false));
+click('updateMirror', () => startNativeUpdate(true));

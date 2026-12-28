@@ -3,6 +3,7 @@ package cn.wenheblue.blog.ws;
 import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
+import cn.wenheblue.blog.chat.event.ChatUpdateEvent;
 import cn.wenheblue.blog.config.BlogProperties;
 import cn.wenheblue.blog.service.SiteAuthService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -155,6 +156,33 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             send(session, Map.of("type", "revoked"));
             closeQuietly(session, CloseStatus.POLICY_VIOLATION);
         });
+    }
+
+    @EventListener
+    public void onUpdatePublished(ChatUpdateEvent event) {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "update");
+        frame.put("release", event.release());
+        String json;
+        try {
+            json = mapper.writeValueAsString(frame);
+        } catch (Exception e) {
+            log.error("chat ws update serialize failed error={}", e.getMessage());
+            return;
+        }
+        for (WebSocketSession session : sessions.keySet()) {
+            if (!session.isOpen()) {
+                sessions.remove(session);
+                continue;
+            }
+            synchronized (session) {
+                try {
+                    session.sendMessage(new TextMessage(json));
+                } catch (IOException e) {
+                    sessions.remove(session);
+                }
+            }
+        }
     }
 
     @TransactionalEventListener

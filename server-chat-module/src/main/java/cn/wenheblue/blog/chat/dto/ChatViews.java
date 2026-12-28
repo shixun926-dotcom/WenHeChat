@@ -65,4 +65,40 @@ public final class ChatViews {
             @NotBlank(message = "缺少令牌类型") String tokenKind,
             @NotBlank(message = "缺少设备令牌") @Size(min = 32, max = 256, message = "设备令牌长度无效") String deviceToken,
             String environment) { }
+
+    public record ReleaseInfo(
+            String platform,
+            String latestVersion,
+            int latestBuild,
+            boolean force,
+            String releaseNotes,
+            String downloadUrl,
+            String mirrorUrl,
+            String sha256,
+            long sizeBytes,
+            String publishedAt) { }
+
+    public record UpdateCheck(
+            boolean hasUpdate,
+            String platform,
+            String latestVersion,
+            int latestBuild,
+            boolean force,
+            String releaseNotes,
+            String downloadUrl,
+            String mirrorUrl,
+            String sha256,
+            long sizeBytes,
+            String publishedAt) { }
+
+    public record PublishReleaseRequest(
+            @NotBlank(message = "缺少平台标识") String platform,
+            @NotBlank(message = "缺少版本号") String latestVersion,
+            int latestBuild,
+            boolean force,
+            @Size(max = 4000, message = "更新说明过长") String releaseNotes,
+            @NotBlank(message = "缺少下载地址") String downloadUrl,
+            String mirrorUrl,
+            String sha256,
+            long sizeBytes) { }
 }

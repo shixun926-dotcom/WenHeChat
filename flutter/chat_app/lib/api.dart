@@ -8,6 +8,7 @@ import 'package:http/io_client.dart';
 
 import 'package:http/http.dart' as http;
 
+import 'config.dart';
 import 'models.dart';
 import 'store.dart';
 
@@ -276,6 +277,21 @@ class ApiClient {
   Future<List<dynamic>> iceServers() async {
     final data = await _request('GET', '/api/chat/rtc');
     return data['value'] as List<dynamic>? ?? [];
+  }
+
+  Future<UpdateInfo> checkUpdate() async {
+    final platform = Platform.isIOS ? 'ios' : 'android';
+    final data = await _request(
+      'GET',
+      '/api/chat/update',
+      auth: false,
+      query: {
+        'platform': platform,
+        'currentVersion': AppConfig.version,
+        'build': AppConfig.buildNumber,
+      },
+    );
+    return UpdateInfo.fromJson(data);
   }
 
   Future<void> setName(String nickname) async {

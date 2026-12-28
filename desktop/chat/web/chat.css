@@ -82,3 +82,10 @@ dialog p{font-size:13px;margin:10px 0 4px;overflow-wrap:anywhere}
 iframe{height:100%;width:100%;border:none}
 #toast{inset:auto 0 35px;margin:auto;background:#152e42;color:white;padding:11px 18px;border-radius:10px;border:0;max-width:80%;overflow-wrap:anywhere}
 .hint{color:var(--muted);text-align:center;padding:24px 4px;font-size:13px}
+select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 12px;background:white;width:100%;display:block;margin:6px 0 10px;outline-color:var(--accent)}
+#avPreview{width:100%;max-height:190px;border-radius:10px;background:#101d31;object-fit:cover;margin:8px 0}
+#micMeter{width:100%;height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:6px 0 8px}
+#micLevel{width:0%;height:100%;background:var(--accent);transition:width .08s linear}
+#updateNotes{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7f9;border:1px solid var(--line);border-radius:10px;padding:12px;max-height:220px;overflow:auto;font:inherit;font-size:13px;margin:12px 0}
+#updateBarWrap{margin:10px 0}
+#updateBar{width:100%;height:10px;accent-color:var(--accent)}

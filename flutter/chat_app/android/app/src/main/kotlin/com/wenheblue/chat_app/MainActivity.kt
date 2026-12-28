@@ -6,12 +6,20 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -76,6 +84,20 @@ class MainActivity : FlutterActivity() {
                     call = null
                     result.success(null)
                 }
+                "downloadUpdate" -> {
+                    val url = method.argument<String>("url") ?: ""
+                    val sha = method.argument<String>("sha256") ?: ""
+                    val version = method.argument<String>("version") ?: ""
+                    val proxy = method.argument<String>("proxy") ?: ""
+                    if (!url.startsWith("https://") || !sha.matches(Regex("^[0-9a-fA-F]{64}$"))
+                        || !version.matches(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"))) {
+                        result.error("update", "更新参数无效", null)
+                        return@setMethodCallHandler
+                    }
+                    worker.execute {
+                        installUpdate(channel, url, sha.lowercase(), version, proxy.trim(), result)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -128,6 +150,84 @@ class MainActivity : FlutterActivity() {
         }
         if (output.size() == 0) throw SizeLimit()
         return mapOf("name" to name, "bytes" to output.toByteArray())
+    }
+
+    private fun installUpdate(channel: MethodChannel, url: String, expectedSha: String,
+                              version: String, proxy: String, result: MethodChannel.Result) {
+        val dir = File(cacheDir, "updates").apply { mkdirs() }
+        val apk = File(dir, "WenHeChat-$version.apk")
+        try {
+            if (apk.exists()) apk.delete()
+            val route = if (proxy.isEmpty()) Proxy.NO_PROXY else {
+                val port = proxy.substringAfter(':', "").toIntOrNull()
+                    ?: throw IllegalArgumentException("代理端口无效")
+                Proxy(Proxy.Type.HTTP, InetSocketAddress(proxy.substringBefore(':'), port))
+            }
+            val conn = (URL(url).openConnection(route) as HttpsURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "WenHeChat-Android-Updater")
+            }
+            try {
+                if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}")
+                val total = conn.contentLengthLong
+                val digest = MessageDigest.getInstance("SHA-256")
+                var read = 0L
+                var lastPct = -1
+                conn.inputStream.use { input ->
+                    apk.outputStream().use { out ->
+                        val buf = ByteArray(32768)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            read += n
+                            if (total > 0) {
+                                val pct = ((read * 100L) / total).toInt().coerceIn(0, 99)
+                                if (pct != lastPct && (pct - lastPct >= 2 || pct == 99)) {
+                                    lastPct = pct
+                                    runOnUiThread { channel.invokeMethod("updateProgress", pct) }
+                                }
+                            }
+                        }
+                    }
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (actualSha != expectedSha) {
+                    apk.delete()
+                    runOnUiThread { result.error("update", "安装包 SHA-256 校验失败，已放弃安装", null) }
+                    return
+                }
+            } finally {
+                conn.disconnect()
+            }
+            runOnUiThread {
+                channel.invokeMethod("updateProgress", 100)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {}
+                    result.error("permission", "请先允许「安装未知应用」权限后重试安装", null)
+                    return@runOnUiThread
+                }
+                try {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+                    val install = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(install)
+                    result.success(true)
+                } catch (ex: Exception) {
+                    result.error("install", "无法调起系统安装器：${ex.message ?: "请手动安装"}", null)
+                }
+            }
+        } catch (ex: Exception) {
+            if (apk.exists()) apk.delete()
+            runOnUiThread { result.error("update", "下载更新失败：${ex.message ?: "请检查网络"}", null) }
+        }
     }
 
     override fun onDestroy() {

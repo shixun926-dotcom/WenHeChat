@@ -155,3 +155,68 @@ class MessagePage {
     );
   }
 }
+
+class UpdateInfo {
+  final bool hasUpdate;
+  final String platform;
+  final String latestVersion;
+  final int latestBuild;
+  final bool force;
+  final String releaseNotes;
+  final String downloadUrl;
+  final String mirrorUrl;
+  final String sha256;
+  final int sizeBytes;
+  final String publishedAt;
+
+  UpdateInfo({
+    required this.hasUpdate,
+    required this.platform,
+    required this.latestVersion,
+    required this.latestBuild,
+    required this.force,
+    required this.releaseNotes,
+    required this.downloadUrl,
+    required this.mirrorUrl,
+    required this.sha256,
+    required this.sizeBytes,
+    required this.publishedAt,
+  });
+
+  factory UpdateInfo.fromJson(Map<String, dynamic> json,
+      {bool defaultHasUpdate = false}) {
+    return UpdateInfo(
+      hasUpdate: json['hasUpdate'] as bool? ?? defaultHasUpdate,
+      platform: json['platform'] as String? ?? '',
+      latestVersion: json['latestVersion'] as String? ?? '',
+      latestBuild: (json['latestBuild'] as num?)?.toInt() ?? 0,
+      force: json['force'] as bool? ?? false,
+      releaseNotes: json['releaseNotes'] as String? ?? '',
+      downloadUrl: json['downloadUrl'] as String? ?? '',
+      mirrorUrl: json['mirrorUrl'] as String? ?? '',
+      sha256: json['sha256'] as String? ?? '',
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      publishedAt: json['publishedAt'] as String? ?? '',
+    );
+  }
+
+  bool isNewerThan(String currentVersion, int currentBuild) {
+    if (latestBuild > 0 && currentBuild > 0) {
+      return latestBuild > currentBuild;
+    }
+    List<int> parse(String raw) {
+      final core = raw.split(RegExp(r'[-+]')).first.split('.');
+      return [
+        for (var i = 0; i < 3; i++)
+          i < core.length ? (int.tryParse(core[i]) ?? 0) : 0,
+      ];
+    }
+
+    final a = parse(latestVersion);
+    final b = parse(currentVersion);
+    for (var i = 0; i < 3; i++) {
+      if (a[i] != b[i]) return a[i] > b[i];
+    }
+    return false;
+  }
+}

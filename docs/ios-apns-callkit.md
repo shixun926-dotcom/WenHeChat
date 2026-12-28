@@ -76,6 +76,6 @@ CHAT_APNS_ENV=production
 
 ## 四、后续待补齐项（iOS 完整体验）
 
-- **iOS 音视频媒体层**：`CallKitManager` 已负责系统级呼叫界面与 `AVAudioSession` 生命周期，仍需接入 `WKWebView`（复用 `assets/rtc/`）或 `flutter_webrtc` 承接实际音视频流渲染与麦克风/摄像头采集。
+- **iOS 音视频媒体层（已于 0.3.2 补齐代码，待 macOS/真机验证）**：已新增 `CallViewController.swift` 并同步 `ios/Runner/rtc/`，通过 `WKURLSchemeHandler`（`wenhecall://localhost/`）加载共享 WebRTC 页面，实现 `WKUIDelegate` 权限授权、扬声器路由、CallKit 双向静音与来电 `autoAccept`。仍需在 macOS / Xcode 上完成编译签名与 iPhone 真机通话验证。
 - **iOS 文件选择器**：在 Swift 端补齐 `pick` / `save` MethodChannel（`UIDocumentPickerViewController`），与 Android 行为对齐。
 - **多实例信令路由**：当前通话状态与在线会话仍在单进程内存内维护，横向扩展前需引入跨节点路由。
