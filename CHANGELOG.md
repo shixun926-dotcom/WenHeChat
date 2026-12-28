@@ -1,0 +1,63 @@
+# 更新记录（CHANGELOG）
+
+本文档按版本倒序记录 **WenHeChat** 从首个原型到当前线上正式版的演进过程、问题修复与验证结论。
+
+---
+
+## v0.3.0 · 2026-12-28 — 跨端正式版、品牌升级与线上部署
+
+本次为重大跨端版本更新，新增 Windows x64 桌面端、私密文件传输、1v1 WebRTC 音视频通话与系统级设置治理能力，并完成全端品牌升级与线上部署验收。
+
+### 品牌与视觉升级
+- 全端名称统一更名为 **`WenHeChat`**（原「内部聊天」/ `WenheChat`）。
+- 全端图标统一替换为猫咪 Logo：
+  - **Windows**：新增 `desktop/chat/web/logo.png`（512×512），`build.ps1` 自动生成 7 档圆角 PNG-in-ICO（16 / 24 / 32 / 48 / 64 / 128 / 256 px），并同步替换窗口标题、托盘提示、程序集信息与登录页/侧边栏/空状态 3 处网页 logo。
+  - **Android**：移除旧矢量图标 `chat_icon.xml`，生成全套 `mipmap-*` 圆角图标、Android 8+ 自适应图标 `mipmap-anydpi-v26/ic_launcher.xml`（模糊背景 + 羽化前景）和通知大图 `drawable-nodpi/chat_icon.png`；登录页头图与会话列表顶栏接入 `assets/logo.png`；包名保留 `com.wenheblue.chat_app` 以支持覆盖安装。
+  - **iOS**：更新 `Info.plist` 显示名与名称为 `WenHeChat`，重新生成 `AppIcon.appiconset` 全部 15 张无透明通道 RGB PNG。
+  - **服务端与文档**：更新未开通权限提示文案与文档说明。
+
+### 新功能
+- **Windows x64 桌面端（`desktop/chat/`）**：基于 .NET Framework 4.8 + WebView2 封装，使用虚拟来源 `https://chat-desktop.invalid`，支持系统托盘通知、独立 HTTP 代理配置（留空走系统代理）和离线重登补收。
+- **私密文件消息**：支持 1 B – 20 MiB 普通文件上传与下载，服务端保存在静态站点之外并以消息 ID 命名，下载时重新校验登录、准入与会话成员身份；支持 `clientMsgId` 幂等重试；Nginx 单独配置 `/api/chat/files`（21 MiB / 120s）。
+- **1v1 语音与视频通话**：Android WebView 与 Windows iframe 复用同一套内置 `assets/rtc/` 页面（不接触站点 Token）；服务端 `ChatCalls` 管理单节点信令，支持多设备先接听独占、静音/开关摄像头、掉线与 60 秒超时清理及可选 STUN/TURN 配置。
+- **个人与系统设置**：支持修改网站共享昵称（`/api/chat/profile`，历史消息保留原昵称）、HTTP 代理配置、Android 后台定时未读提醒（`UnreadJob`，约每 15 分钟检查，通知不显示正文）与授权白名单管理界面（严格模式下移除成员后推送 `revoked` 并实时断开连接）。
+
+### 问题排查与稳定性修复
+- **PC 端无法登录根因定位**：确认线上 `wenheblue.cn` 此前仍运行 0.2.0 后端，对 `Origin: https://chat-desktop.invalid` 的预检、REST 与 WebSocket 请求均返回 `403`（`/api/chat/rtc` 返回 `404`）。
+- **Windows 端加固**：
+  - `Program.cs` 读取 `proxy.txt` 自动去空白；打开失败时正确移除并释放 `WebView2` 控件。
+  - 新增启用 `TLS 1.2` 的只读 `OPTIONS` 预检诊断（`diagnose:`），`chat.js` 在 `fetch` 网络/跨域失败时能明确提示「服务端版本过低或未放行桌面端来源」。
+  - 兼容 0.2.0 响应缺省 `access.restricted` 与 `f.reason` 为空，并补全 CSP `img-src 'self'`。
+- **Android 端隐患修复**：
+  - `UnreadJob.kt` 安全解析代理端口并展示猫咪通知大图。
+  - `CallWindow.kt` 对 `dialog.dismiss()` 增加异常保护，防止销毁时窗口已分离崩溃。
+  - `chat_socket.dart` 加固来电信令字段类型转换；遇到「登录已失效 / 未开通」时停止 15 秒无限重连并触发退出状态。
+  - `api.dart` 下载响应头校验放宽为 `startsWith('application/octet-stream')`，兼容代理附加字符集参数。
+
+### 线上部署与验证
+- 远端备份旧 JAR、`env`、`wenheblue.cn.conf` 及 MySQL `wenhe_blog` 至 `/opt/wenheblue/backups/chat030-20261228102907/`。
+- 创建 `www-data` 可写的私有附件目录 `/opt/wenheblue/server/data/chat-files`（`750`），部署新版 `blog-server-1.0.0.jar`（SHA-256 `2b904766f9928a7a3c10d49869c8c944e39638b274883230a23ea3affad35a97`）并重启就绪。
+- 合并 Nginx `location = /api/chat/files` 段，通过 `nginx -t` 并平滑重载。
+- 验收结果：
+  - 服务端 `mvn package` **20/20** 测试通过；线上 `OPTIONS /api/auth/login`、`OPTIONS /api/chat/files` 返回 `200` 并放行 `https://chat-desktop.invalid`；`/api/chat/access` 与 `/api/chat/rtc` 返回 `401` JSON 并带 CORS 头；`/ws/chat?ticket=invalid` 返回 `101`；站点首页返回 `200`。
+  - Windows：真实 WebView2 验证标题、猫咪 Logo（512px）渲染正常，跨域请求线上 `/api/chat/rtc` 返回 `401` JSON。
+  - Android：`flutter test` 3 通过 / 1 可选联调跳过；Release APK 构建成功，`aapt2` 确认 `WenHeChat` 标签、自适应图标与 `assets/logo.png` 已打入，签名 SHA-256 与 0.2.0 一致（待真机连接后执行覆盖安装与跨网通话测试）。
+
+---
+
+## v0.2.0 · 2026-12-21 — 账号互通开放与 UI 体验升级
+
+- **准入策略调整**：默认对所有站点非游客注册用户开放聊天（`blog.chat.require-whitelist: false`），同时保留开关以便内部部署切换为严格白名单模式。
+- **Android 体验打磨（`0.2.0+2`）**：
+  - 统一采用 Slate 单色系设计规范（中性色层级 + 克制语义色）。
+  - 完善会话列表搜索、加载呼吸骨架屏、空状态引导与下拉刷新。
+  - 完善聊天页时间戳分组、消息失败重试、乐观发送状态、回到底部浮标与未读角标。
+- **向后兼容**：与 `v0.3.0` 服务端保持文字和图片消息互通。
+
+---
+
+## v0.1.0 · 2026-12-21 — 首个可用版本
+
+- **服务端聊天核心模块**：在 Spring Boot 宿主项目中接入 5 张 MySQL 表（`chat_whitelist`、`chat_conversation`、`chat_member`、`chat_message`、`chat_ws_ticket`），实现 `ChatService`、`ChatController` 与 `ChatWebSocketHandler`。
+- **实时通道与短时状态**：采用 60 秒一次性票据换取 `/ws/chat` 连接，支持服务端心跳检测与断线清理；可按需切换 Redis 存储票据（未启用时回退数据库）。
+- **Android Flutter 客户端**：完成登录页、会话列表、单聊/群聊、联系人搜索选择、文本/图片发送（OSS）、图片全屏缩放预览、历史消息分页与已读回执。

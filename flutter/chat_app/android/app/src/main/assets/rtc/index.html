@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; base-uri 'none'">
+<link rel="stylesheet" href="call.css">
+<title>通话</title>
+</head>
+<body>
+<video id="remote" playsinline autoplay></video>
+<video id="local" playsinline autoplay muted hidden></video>
+<header><div id="mode"></div><h1 id="name"></h1><p id="state">准备中…</p></header>
+<footer>
+<button id="accept" hidden>接听</button>
+<button id="mute" hidden>静音</button>
+<button id="camera" hidden>关摄像头</button>
+<button id="end">挂断</button>
+</footer>
+<script src="call.js"></script>
+</body>
+</html>

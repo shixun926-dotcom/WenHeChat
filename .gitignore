@@ -1,0 +1,38 @@
+# Build outputs & caches
+.tmp/
+build/
+dist/
+target/
+*.apk
+*.aab
+*.ipa
+*.exe
+*.zip
+*.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+*.dll
+*.ico
+
+# Flutter / Android / iOS local files
+**/.dart_tool/
+**/.flutter-plugins*
+**/.gradle/
+**/.kotlin/
+**/android/local.properties
+**/android/app/build/
+**/ios/Pods/
+**/ios/Flutter/ephemeral/
+*.iml
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets & local env
+.env
+*.secrets*
+*.jks
+*.keystore
+key.properties

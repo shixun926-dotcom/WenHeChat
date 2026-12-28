@@ -1,0 +1,225 @@
+<div align="center">
+
+<img src="assets/logo.png" width="112" height="112" alt="WenHeChat Logo" style="border-radius: 24px;" />
+
+# WenHeChat
+
+**轻巧、安全、自托管的跨端实时聊天软件**
+
+打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
+
+[![Version](https://img.shields.io/badge/version-v0.3.0-087e71.svg)](CHANGELOG.md)
+[![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
+[![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
+[![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
+[![Backend](https://img.shields.io/badge/Backend-Spring%20Boot%203.5-6DB33F.svg)](server-chat-module)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-lightgrey.svg)](LICENSE)
+
+[核心亮点](#-核心亮点) · [界面预览](#-界面预览) · [架构一览](#-架构一览) · [版本演进](#-版本演进) · [快速开始](#-快速开始) · [部署与安全](#-部署与安全)
+
+</div>
+
+---
+
+## ✨ 为什么做 WenHeChat？
+
+大多数自建团队/站点都面临同一个问题：想给已有网站用户或内部同事一个**顺手、私密、不依赖第三方平台**的聊天工具，却往往被笨重的 Electron 包、复杂的部署依赖和重复的账号体系劝退。
+
+**WenHeChat** 直接复用现有 Spring Boot 网站的账号体系（手机号 / 邮箱一键登录），用极致精简的工程实现双端体验：
+
+- 🪟 **超轻量 Windows 桌面端**：基于 .NET Framework 4.8 + 系统自带 WebView2，核心压缩包仅 **~630 KB**，双击即用，无需随包塞进几百 MB 的浏览器内核。
+- 📱 **原生体验 Android 客户端**：基于 Flutter 构建，克制的 Slate 单色系设计规范，支持消息分页、未读角标、后台定时提醒与系统级文件保存。
+- 🐱 **全新猫咪视觉与统一品牌**：`v0.3.0` 全端统一更名为 **WenHeChat**，涵盖 Windows 7 档圆角 ICO、Android 自适应图标与通知大图、iOS 15 档无透明 AppIcon 及全端应用内图标。
+- 🔒 **私密与可控**：所有聊天附件落在静态站点之外并逐次校验会话成员身份；WebSocket 采用**一次性短期票据**握手，长期 Token 不入 URL；支持一键切换「全站注册用户开放 / 严格白名单准入」。
+
+---
+
+## 🖼 界面预览
+
+<p align="center">
+  <img src="docs/screenshots/windows-login.png" width="760" alt="WenHeChat Windows 登录界面" />
+</p>
+
+> Windows 桌面端 `v0.3.0` 登录界面 —— 左侧深青渐变品牌卡片搭配猫咪 Logo 与轨道纸飞机插画，右侧简洁的账号登录与可折叠服务器/代理设置面板。
+
+---
+
+## 🚀 核心亮点
+
+| 能力 | Windows x64 | Android | 说明 |
+|---|:---:|:---:|---|
+| 站点账号互通登录（手机号 / 邮箱） | ✅ | ✅ | 共用网站账号与昵称，支持自定义 HTTPS 服务器地址 |
+| 单聊 / 群聊与联系人搜索 | ✅ | ✅ | 按昵称或账号搜索成员，群聊支持上限控制 |
+| 实时消息与历史分页 | ✅ | ✅ | WebSocket 心跳保活、指数退避重连、未读数同步、`clientMsgId` 幂等去重 |
+| 图片消息与全屏预览 | ✅ | ✅ | 沿用现有 OSS 图片通道，支持缩放预览 |
+| **私密文件收发（1 B – 20 MiB）** | ✅ | ✅ | 服务端磁盘独立存储，下载时再次校验登录、准入与会话成员身份 |
+| **1v1 语音 / 视频通话** | ✅ | ✅ | WebRTC 端对端媒体，服务端仅承载信令；多设备同时在线时先接听者独占通话 |
+| **HTTP 代理与网络诊断** | ✅ | ✅ | 桌面端留空走系统代理并内置只读 CORS/版本诊断；安卓留空直连 |
+| **新消息通知** | ✅ 托盘 | ✅ 实时 + 后台 | 安卓后台约每 15 分钟检查未读（通知不展示正文，保护隐私） |
+| **授权白名单管理** | ✅ | ✅ | 应用内输入独立管理员令牌管理成员，严格模式下移除后实时踢下线 |
+| **统一昵称同步** | ✅ | ✅ | 修改后同步到网站与聊天，历史消息保留发送时原昵称 |
+
+---
+
+## 🏗 架构一览
+
+```mermaid
+flowchart LR
+    subgraph Clients["多端客户端"]
+        WIN["Windows x64<br/>(.NET 4.8 + WebView2)<br/>~630 KB"]
+        AND["Android App<br/>(Flutter 3.50)"]
+        IOS["iOS 工程<br/>(Flutter / Xcode)"]
+    end
+
+    subgraph Shared["共享实时通话层"]
+        RTC["WebRTC 静态页面<br/>assets/rtc/"]
+    end
+
+    NGINX["Nginx 反向代理<br/>HTTPS + WSS<br/>/api/chat/files (21 MiB)"]
+
+    subgraph Server["Spring Boot 3.5 后端"]
+        REST["ChatController<br/>REST API"]
+        WS["ChatWebSocketHandler<br/>一次性票据 + 心跳 + 广播"]
+        CALL["ChatCalls<br/>单节点通话信令"]
+        SVC["ChatService<br/>会话 / 权限 / 附件鉴权"]
+    end
+
+    DB[("MySQL<br/>5 张 chat_* 表")]
+    FS[("私有附件目录<br/>data/chat-files/")]
+    REDIS[("Redis（可选）<br/>WS 票据 / 限流")]
+
+    WIN --> RTC
+    AND --> RTC
+    WIN -->|"HTTPS / WSS<br/>Origin: chat-desktop.invalid"| NGINX
+    AND -->|"HTTPS / WSS"| NGINX
+    NGINX --> REST
+    NGINX --> WS
+    REST --> SVC
+    WS --> CALL
+    WS --> SVC
+    SVC --> DB
+    SVC --> FS
+    SVC -.-> REDIS
+    WIN -.->|"WebRTC P2P / TURN"| AND
+```
+
+> **安全边界设计**：
+> - `CallWindow`（Android WebView）与桌面通话 `iframe` 只运行随包内置的 `assets/rtc/` 资源，**从不接收站点登录 Token**。
+> - WebSocket 握手前先通过 `POST /api/chat/ws-ticket` 换取 60 秒一次性票据；票据消费即销毁，Redis 关闭时自动回退数据库原子删除校验。
+> - 文件下载接口 `GET /api/chat/files/{id}` 强制设置 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与 `Content-Disposition: attachment`，并重新核对白名单与会话成员关系。
+
+---
+
+## 📜 版本演进
+
+完整的变更明细与验收记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+| 版本 | 发布时间 | 定位 | 关键更新 |
+|---|---|---|---|
+| **v0.3.0** | `2026-12-28` | 跨端正式版 & 品牌升级 | 统一更名 **WenHeChat** 与全端猫咪 Logo；新增 **Windows x64 桌面端**；新增 **20 MiB 私密文件消息**、**WebRTC 语音/视频通话**、**昵称同步**、**HTTP 代理**、**安卓后台未读提醒**、**白名单实时吊销**；修复 PC/安卓多处隐患并完成线上 `wenheblue.cn` 部署验收。 |
+| **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
+| **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
+
+> **向后兼容性**：`v0.2.0` 安卓客户端仍可与 `v0.3.0` 服务端互通文字和图片消息；双方均升级至 `v0.3.0` 后可使用文件传输与音视频通话。
+
+---
+
+## 📦 下载与目录结构
+
+客户端试用包请前往本仓库 [Releases](https://github.com/shixun926-dotcom/WenHeChat/releases) 下载（**不包含服务端 JAR**，管理员请从宿主后端构建）。
+
+> **说明**：Android 试用 APK 使用与 `v0.2.0` 一致的 Debug 调试证书（支持覆盖安装升级）；Windows EXE 尚未做代码发布者签名，首次运行如遇 SmartScreen 提示请核对 SHA-256 后运行。
+
+```text
+WenHeChat/
+├── assets/
+│   └── logo.png                  # 猫咪品牌 Logo (512×512)
+├── desktop/
+│   └── chat/                     # Windows x64 客户端 (.NET 4.8 + WebView2)
+│       ├── Program.cs            # 窗口容器、托盘通知、代理与只读 CORS 诊断
+│       ├── build.ps1             # 校验 WebView2 SDK、生成 7 档 ICO 并编译打包
+│       └── web/                  # 登录、会话、消息、设置与授权管理界面
+├── flutter/
+│   └── chat_app/                 # Flutter Android / iOS 客户端
+│       ├── lib/                  # API、WebSocket、本地存储与全套页面/组件
+│       ├── android/              # 文件选择/保存、WebRTC 通话容器、后台未读任务、自适应图标
+│       ├── ios/                  # Xcode 工程、Info.plist 与 15 档猫咪 AppIcon
+│       └── test/                 # 代理校验、配置与可选联调测试
+├── server-chat-module/           # Spring Boot 聊天服务端核心模块（源码摘录）
+│   ├── schema-chat.sql           # 5 张 chat_* MySQL 表结构
+│   ├── src/main/                 # ChatService / ChatController / ChatWebSocketHandler / ChatCalls
+│   └── src/test/                 # 集成测试与多设备通话信令测试
+├── docs/
+│   ├── chat-0.3.0.md             # 完整安装、环境变量、部署、回退与验收手册
+│   └── screenshots/              # 界面截图
+├── CHANGELOG.md                  # 详细版本更新日志
+└── LICENSE                       # MIT + NO CLAUDE License (MITNC-1.0)
+```
+
+---
+
+## ⚡ 快速开始
+
+### 1. Windows x64 客户端构建
+
+环境要求：64 位 Windows、PowerShell、.NET Framework 4.8、Microsoft Edge WebView2 Runtime。
+
+```powershell
+./desktop/chat/build.ps1
+```
+
+脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 7 档圆角 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.0-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
+
+### 2. Android 客户端测试与构建
+
+环境要求：Flutter `3.50.x`、Android SDK、JDK 25（规避旧图片插件在 JDK 17 下的 Lint 报错）。
+
+```powershell
+cd flutter/chat_app
+flutter pub get
+flutter test
+flutter build apk --release
+```
+
+可选联调测试（仅连本地测试服 `127.0.0.1:18428`）：
+
+```powershell
+flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
+```
+
+### 3. 服务端接入与部署
+
+`server-chat-module/` 展示了聊天模块在 Spring Boot 宿主项目（`cn.wenheblue.blog`）中的完整源码与建表脚本：
+
+- **表结构**：在 MySQL 中幂等执行 [`server-chat-module/schema-chat.sql`](server-chat-module/schema-chat.sql)（5 张表：`chat_whitelist`、`chat_conversation`、`chat_member`、`chat_message`、`chat_ws_ticket`）。
+- **反向代理**：在 Nginx 中单独配置 `location = /api/chat/files`（`client_max_body_size 21m;`、`proxy_read_timeout 120s;`），并保留 `/api/` 与 `/ws/` 的 WebSocket 升级头。
+- **CORS / WebSocket 来源**：放行桌面端虚拟来源 `https://chat-desktop.invalid` 以及站点域名。
+- **关键环境变量**：
+
+| 变量 | 说明 |
+|---|---|
+| `CHAT_REQUIRE_WHITELIST` | `false`（默认，全站注册用户可用）/ `true`（仅白名单成员可用） |
+| `CHAT_ADMIN_TOKEN` | 独立管理员令牌，留空则关闭白名单管理接口（切勿打包到客户端） |
+| `CHAT_FILE_DIR` | 私有附件目录（需运行用户如 `www-data` 可写，远离静态站点目录） |
+| `CHAT_STUN_URL` / `CHAT_TURN_URL` | 可选音视频穿透/中继地址 |
+| `CHAT_TURN_USER` / `CHAT_TURN_PASSWORD` | 可选 TURN 凭证（仅配置受限中继凭证） |
+
+更多上线、回退、容灾与验收清单请查阅 [docs/chat-0.3.0.md](docs/chat-0.3.0.md)。
+
+---
+
+## 📱 iOS 支持与路线图
+
+仓库内已包含 Flutter `ios/Runner` 工程，并已同步 **`WenHeChat`** 显示名与全部 **15 档无透明通道猫咪 AppIcon**。登录、会话、联系人、历史分页、代理与权限管理均可直接复用，后续在 macOS / Xcode 环境中补齐以下能力即可出包：
+
+- [ ] Swift 端文件选择与导出通道（对齐 Android `wenhe/chat` MethodChannel）
+- [ ] 补齐麦克风权限描述与 iOS WebRTC / 音频会话管理
+- [ ] 接入 APNs 消息推送，及可选 PushKit + CallKit 后台来电唤醒
+- [ ] 正式签名与 TestFlight 分发流程
+- [ ] 多实例部署场景下的跨节点消息与通话信令路由（当前通话信令与实时连接在单进程内维护）
+
+---
+
+## 📄 开源协议
+
+本项目遵循仓库根目录的 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。
