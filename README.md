@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.3.2-087e71.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.3-0f172a.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
@@ -42,7 +42,7 @@
   <img src="docs/screenshots/windows-login.png" width="760" alt="WenHeChat Windows 登录界面" />
 </p>
 
-> Windows 桌面端 `v0.3.0` 登录界面 —— 左侧深青渐变品牌卡片搭配猫咪 Logo 与轨道纸飞机插画，右侧简洁的账号登录与可折叠服务器/代理设置面板。
+> Windows 桌面端 `v0.3.3` 登录界面 —— 遵循 Slate 单色系设计规范，深石板灰渐变品牌卡片搭配猫咪 Logo 与单色轨道纸飞机插画，主按钮克制收敛为 `#0f172a`，右侧简洁提供账号登录与可折叠服务器/代理设置面板。
 
 ---
 
@@ -123,13 +123,14 @@ flowchart LR
 
 | 版本 | 发布时间 | 定位 | 关键更新 |
 |---|---|---|---|
+| **v0.3.3** | `2026-12-28` | Slate UI 全端升级 | 参照 Slate 单色系设计规范（v1.0）全面重绘 Windows 桌面端、共享 WebRTC 通话界面（`call.css`）与 Flutter 设置/主题细节；12 组核心配色全部 WCAG AA/AAA 达标；同步刷新登录预览图并通过线上 `/api/chat/admin/release` 完成首次应用内更新发版（Android `versionCode=6`）。 |
 | **v0.3.2** | `2026-12-28` | 音视频适配 & 应用内更新 | 共享 WebRTC 媒体层升级（回声消除/降噪/自动增益、摄像头切换、降级语音、扬声器路由与断线宽限）；Windows 设备自检面板与 **6 档 DIB + 256px PNG 混合猫咪 ICO**；Android `AudioManager` 路由与 `FileProvider` 安装器；iOS `CallViewController`（`WKURLSchemeHandler` + CallKit 双向静音）；服务端与全端内置**应用内版本更新推送、SHA-256 校验与下载安装**（Android `versionCode=5`）。 |
 | **v0.3.1** | `2026-12-28` | iOS 推送与来电唤醒 | 新增 **iOS APNs 常规消息推送**（隐私安全不带正文 + 未读角标）与 **PushKit + CallKit 来电唤醒** 全链路（JDK 21 HTTP/2 ES256 `.p8` 客户端、设备令牌管理与换号覆盖、离线待接重放/`sync`）；修复 MySQL 5.7 联合唯一索引 767 字节限制（改用 `ascii` 索引）；同步升级客户端至 `0.3.1`（Android `versionCode=4`）。 |
 | **v0.3.0** | `2026-12-28` | 跨端正式版 & 品牌升级 | 统一更名 **WenHeChat** 与全端猫咪 Logo；新增 **Windows x64 桌面端**；新增 **20 MiB 私密文件消息**、**WebRTC 语音/视频通话**、**昵称同步**、**HTTP 代理**、**安卓后台未读提醒**、**白名单实时吊销**；修复 PC/安卓多处隐患并完成线上 `wenheblue.cn` 部署验收。 |
 | **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
 | **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
 
-> **向后兼容性**：`v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。从 `v0.3.2` 开始，客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
+> **向后兼容性**：`v0.3.3` / `v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。`v0.3.2+` 客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
 
 ---
 
@@ -159,6 +160,7 @@ WenHeChat/
 │   ├── src/main/                 # ChatService / ApnsClient / ChatUpdateService / WS / Calls
 │   └── src/test/                 # 集成、APNs、更新清单与多设备通话信令测试
 ├── docs/
+│   ├── chat-0.3.3.md             # v0.3.3 全端 Slate 单色系 UI 升级说明
 │   ├── chat-0.3.2.md             # v0.3.2 音视频适配、混合图标、应用内更新与发版指南
 │   ├── chat-0.3.1.md             # v0.3.1 更新说明、部署状态与验收清单
 │   ├── ios-apns-callkit.md       # iOS APNs 与 PushKit/CallKit 配置指南
@@ -180,7 +182,7 @@ WenHeChat/
 ./desktop/chat/build.ps1
 ```
 
-脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 6 档 DIB BMP + 256px PNG 混合格式 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.2-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
+脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 6 档 DIB BMP + 256px PNG 混合格式 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.3-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
 
 ### 2. Android 客户端测试与构建
 

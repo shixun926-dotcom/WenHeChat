@@ -270,5 +270,51 @@ ThemeData buildAppTheme() {
       ),
       textStyle: const TextStyle(fontSize: 12, color: AppColors.slate50),
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.card,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      titleTextStyle: const TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w700,
+        color: AppColors.ink,
+      ),
+      contentTextStyle: const TextStyle(
+        fontSize: 13.5,
+        height: 1.5,
+        color: AppColors.ink2,
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return AppColors.slate400;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return AppColors.slate900;
+        return AppColors.slate100;
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return AppColors.slate900;
+        return AppColors.slate300;
+      }),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: AppColors.card,
+      surfaceTintColor: Colors.transparent,
+      elevation: 6,
+      shadowColor: AppColors.shadowColor2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: AppColors.line2),
+      ),
+      textStyle: const TextStyle(fontSize: 13.5, color: AppColors.ink),
+    ),
+    listTileTheme: const ListTileThemeData(
+      iconColor: AppColors.slate600,
+      textColor: AppColors.ink,
+      subtitleTextStyle: TextStyle(fontSize: 12, color: AppColors.slate500),
+    ),
   );
 }

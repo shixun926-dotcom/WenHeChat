@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.3.2';
-const APP_BUILD = 5;
+const APP_VERSION = '0.3.3';
+const APP_BUILD = 6;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -497,7 +497,7 @@ async function manage(method = 'GET',value) {
     const row = node('div',null,'person');
     const info = node('div',p.name);
     info.append(node('small',p.pid));
-    const revoke = node('button','移除');
+    const revoke = node('button','移除','danger');
     revoke.onclick = handle(async ()=>{
       if (confirm('确定将「' + p.name + '」移出白名单？')) await manage('DELETE',p.pid);
     });

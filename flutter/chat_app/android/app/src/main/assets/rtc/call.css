@@ -1,20 +1,53 @@
+/* WenHeChat Shared WebRTC Call UI — Slate 单色系深色规范 v1.0 */
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;color:white;text-align:center;font:16px system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:radial-gradient(ellipse at 50% 10%,#255568,#101d31 70%) fixed;overflow:hidden;user-select:none}
+body{
+  margin:0;color:#f8fafc;text-align:center;
+  font:16px system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  background:
+    radial-gradient(760px 420px at 92% -26%,rgba(100,116,139,.42),transparent 62%),
+    radial-gradient(520px 360px at 4% 126%,rgba(71,85,105,.36),transparent 62%),
+    linear-gradient(125deg,#0f172a 0%,#1e293b 48%,#0b1220 100%) fixed;
+  overflow:hidden;user-select:none
+}
 video{position:fixed;object-fit:contain}
-#remote{inset:0;width:100%;height:100%;background:#0c1729}
-#local{right:max(5%,env(safe-area-inset-right));bottom:calc(126px + env(safe-area-inset-bottom));width:min(34vw,185px);aspect-ratio:3/4;object-fit:cover;border-radius:15px;background:#172639;box-shadow:0 5px 24px #0006;border:1px solid #ffffff26}
+#remote{inset:0;width:100%;height:100%;background:transparent}
+#local{
+  right:max(5%,env(safe-area-inset-right));bottom:calc(128px + env(safe-area-inset-bottom));
+  width:min(34vw,185px);aspect-ratio:3/4;object-fit:cover;border-radius:16px;
+  background:#1e293b;box-shadow:0 12px 32px rgba(11,18,32,.52);
+  border:1px solid rgba(255,255,255,.16)
+}
 #local.mirror{transform:scaleX(-1)}
 header,footer{position:fixed;left:0;right:0;padding:28px 16px}
-header{top:0;padding-top:max(10vh,calc(32px + env(safe-area-inset-top)));background:linear-gradient(#0c1729cc,transparent);text-shadow:0 1px 8px #000}
-#mode{font-size:13px;letter-spacing:3px;color:#b6dfeb}
-h1{font-size:26px;overflow-wrap:anywhere;margin:12px 0 8px}
-#state{margin:0;font-size:15px;color:#e6f2f6}
-#hint{display:block;margin-top:8px;font-size:12px;color:#ffd89b}
-footer{bottom:0;padding-bottom:max(28px,calc(20px + env(safe-area-inset-bottom)));display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;background:linear-gradient(transparent,#0c1729cc)}
-button{cursor:pointer;color:white;background:#45556acc;backdrop-filter:blur(8px);border:1px solid #ffffff1a;border-radius:26px;min-width:72px;padding:12px 15px;font:inherit;font-size:14px;transition:filter .15s,background .15s}
-button.active{background:#087e71;border-color:#26a99a}
-#end{background:#ca394a;border-color:#e04f60}
-#accept{background:#07846e;border-color:#1aa48b}
-button:hover{filter:brightness(1.12)}
+header{
+  top:0;padding-top:max(10vh,calc(32px + env(safe-area-inset-top)));
+  background:linear-gradient(rgba(11,18,32,.84),transparent);
+  text-shadow:0 1px 8px rgba(11,18,32,.75)
+}
+#mode{font-size:12px;font-weight:600;letter-spacing:.22em;color:#94a3b8}
+h1{font-size:26px;font-weight:700;overflow-wrap:anywhere;margin:12px 0 8px;color:#f8fafc}
+#state{margin:0;font-size:15px;color:#cbd5e1}
+#hint{display:block;margin-top:8px;font-size:12px;color:#fbbf24}
+footer{
+  bottom:0;padding-bottom:max(28px,calc(20px + env(safe-area-inset-bottom)));
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;
+  background:linear-gradient(transparent,rgba(11,18,32,.88))
+}
+button{
+  cursor:pointer;color:#f8fafc;background:rgba(30,41,59,.80);
+  backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.14);
+  border-radius:26px;min-width:74px;padding:12px 16px;
+  font:inherit;font-size:14px;font-weight:500;
+  transition:background .15s,border-color .15s,transform .12s,color .15s
+}
+button:hover{background:rgba(51,65,85,.88)}
 button:active{transform:scale(.97)}
+button:focus-visible{outline:none;box-shadow:0 0 0 4px rgba(148,163,184,.3)}
+button.active{background:#f8fafc;color:#0f172a;border-color:#f8fafc;font-weight:600}
+button.active:hover{background:#e2e8f0;border-color:#e2e8f0}
+/* 语义按钮：使用文字深值底色以确保白字对比度 ≥ 4.5:1（§7.3） */
+#end{background:#c42532;border-color:#c42532;color:#ffffff;font-weight:600}
+#end:hover{background:#a51d28;border-color:#a51d28}
+#accept{background:#0a7a3c;border-color:#0a7a3c;color:#ffffff;font-weight:600}
+#accept:hover{background:#086632;border-color:#086632}

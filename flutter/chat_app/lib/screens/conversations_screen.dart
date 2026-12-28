@@ -422,6 +422,10 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     final items = _filtered;
     return Scaffold(
       appBar: AppBar(
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: AppColors.line2),
+        ),
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

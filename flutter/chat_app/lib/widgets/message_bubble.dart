@@ -75,20 +75,24 @@ class MessageBubble extends StatelessWidget {
 
     final Widget content = message.kind == 'file'
         ? Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.insert_drive_file_outlined, size: 26),
+            const Icon(Icons.insert_drive_file_outlined,
+                size: 26, color: AppColors.slate600),
             const SizedBox(width: 10),
             Flexible(
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                   Text(message.content,
-                      maxLines: 3, overflow: TextOverflow.ellipsis),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: AppColors.ink)),
                   const Text('点击另存为',
                       style:
                           TextStyle(fontSize: 12, color: AppColors.slate500)),
                 ])),
             const SizedBox(width: 8),
-            const Icon(Icons.download_outlined, size: 20)
+            const Icon(Icons.download_outlined,
+                size: 20, color: AppColors.slate600)
           ])
         : isImage
             ? _buildImage()
@@ -219,7 +223,7 @@ class MessageBubble extends StatelessWidget {
               height: 9,
               child: CircularProgressIndicator(
                 strokeWidth: 1.4,
-                color: AppColors.slate400,
+                color: AppColors.slate500,
               ),
             ),
             SizedBox(width: 4),

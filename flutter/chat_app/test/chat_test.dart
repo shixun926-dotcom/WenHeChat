@@ -140,8 +140,8 @@ void main() {
     expect(result.latestVersion, '0.3.3');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.3.2'));
-    expect(seen.single, contains('build=5'));
+    expect(seen.single, contains('currentVersion=0.3.3'));
+    expect(seen.single, contains('build=6'));
   });
 
   test('HTTP client sends authenticated requests through the configured proxy',

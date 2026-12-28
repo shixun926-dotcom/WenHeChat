@@ -474,6 +474,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: AppColors.line2),
+        ),
         actions: [
           if (conversation.type == 'single') ...[
             IconButton(
@@ -684,7 +688,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } else {
       child = const Text(
         '已显示全部消息',
-        style: TextStyle(fontSize: 11, color: AppColors.slate400),
+        style: TextStyle(fontSize: 11, color: AppColors.slate500),
       );
     }
     return Padding(
@@ -788,9 +792,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               IconButton(
-                  tooltip: '发送文件（最大 20 MB）',
-                  onPressed: _uploading ? null : () => _file(),
-                  icon: const Icon(Icons.attach_file)),
+                tooltip: '发送文件（最大 20 MB）',
+                onPressed: _uploading ? null : () => _file(),
+                style: IconButton.styleFrom(
+                  backgroundColor: AppColors.slate50,
+                  foregroundColor: AppColors.slate600,
+                  minimumSize: const Size(42, 42),
+                  padding: EdgeInsets.zero,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: AppColors.line),
+                  ),
+                ),
+                icon: const Icon(Icons.attach_file, size: 20),
+              ),
+              const SizedBox(width: 6),
               IconButton(
                 onPressed: _uploading ? null : _sendImage,
                 tooltip: '发送图片',

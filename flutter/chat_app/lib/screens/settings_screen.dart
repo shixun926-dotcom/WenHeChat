@@ -6,6 +6,7 @@ import '../api.dart';
 import '../chat_socket.dart';
 import '../config.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../utils/ui.dart';
 import '../widgets/update_dialog.dart';
 
@@ -80,6 +81,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showAppSnack(context, '设置已保存');
   }
 
+  Future<void> checkForUpdate() async {
+    final info = await widget.api.checkUpdate();
+    if (!mounted) return;
+    if (info.hasUpdate) {
+      await showUpdateDialog(
+        context,
+        info: info,
+        socket: widget.socket,
+        proxy: widget.api.store.proxy,
+      );
+    } else {
+      showAppSnack(context, '当前已是最新版本 v${AppConfig.version}');
+    }
+  }
+
   Future<void> refresh() async {
     restricted = await widget.api.restricted();
     final items = await widget.api.whitelist(key.text.trim());
@@ -96,7 +112,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextButton(
                     onPressed: () => Navigator.pop(ctx),
                     child: const Text('取消')),
-                FilledButton(
+                OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.critText,
+                      backgroundColor: AppColors.card,
+                      minimumSize: const Size(84, 40),
+                      side: const BorderSide(color: Color(0xFFF3D5D8)),
+                    ),
                     onPressed: () => Navigator.pop(ctx, true),
                     child: const Text('移除')),
               ],
@@ -106,125 +128,308 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await refresh();
   }
 
+  Widget _sectionCard({required Widget child}) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: AppColors.cardShadow,
+      ),
+      child: child,
+    );
+  }
+
+  Widget _sectionTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: AppColors.slate700,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('个人与系统设置')),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
-        Text(widget.api.store.lastAccount,
-            style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 18),
-        TextField(
-            controller: name,
-            maxLength: 20,
-            decoration: const InputDecoration(
-                labelText: '网站昵称', helperText: '修改后同步到网站和聊天，历史消息保留原昵称')),
-        if (Platform.isAndroid || Platform.isIOS)
-          SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('新消息通知'),
-              subtitle: Text(Platform.isIOS
-                  ? '通过 APNs 系统推送提醒，通知不显示正文'
-                  : '后台定期检查未读消息，通知不显示正文'),
-              value: alerts,
-              onChanged: busy ? null : (v) => setState(() => alerts = v)),
-        const Divider(height: 34),
-        ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.system_update_outlined),
-            title: const Text('检查更新'),
-            subtitle: const Text('当前版本 v${AppConfig.version}'),
-            onTap: busy
-                ? null
-                : () => run(() async {
-                      final info = await widget.api.checkUpdate();
-                      if (!mounted) return;
-                      if (info.hasUpdate) {
-                        await showUpdateDialog(
-                          context,
-                          info: info,
-                          socket: widget.socket,
-                          proxy: widget.api.store.proxy,
-                        );
-                      } else {
-                        showAppSnack(context, '当前已是最新版本 v${AppConfig.version}');
-                      }
-                    })),
-        const Divider(height: 34),
-        ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(widget.api.baseUrl),
-            subtitle: const Text('退出登录后可切换服务器'),
-            leading: const Icon(Icons.dns_outlined)),
-        const SizedBox(height: 10),
-        TextField(
-            controller: proxy,
-            autocorrect: false,
-            decoration: const InputDecoration(
-                labelText: 'HTTP 代理',
-                hintText: 'proxy.example.com:8080',
-                helperText: '留空直连，适用于消息、文件和通话信令')),
-        const SizedBox(height: 16),
-        FilledButton(
-            onPressed: busy ? null : () => run(save),
-            child: const Text('保存设置')),
-        const SizedBox(height: 16),
-        ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: const Text('授权管理'),
-            leading: const Icon(Icons.admin_panel_settings_outlined),
-            onExpansionChanged: (open) {
-              if (!open) {
-                key.clear();
-                setState(() => allowed = null);
-              }
-            },
-            children: [
-              TextField(
-                  controller: key,
-                  obscureText: true,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  onChanged: (_) => setState(() => allowed = null),
-                  decoration: const InputDecoration(
-                      labelText: '管理员令牌', helperText: '仅用于本次管理，不在设备保存')),
-              TextButton(
-                  onPressed: busy ? null : () => run(refresh),
-                  child: const Text('查看白名单')),
-              if (allowed != null) ...[
-                Text(restricted == true
-                    ? '仅限白名单成员登录'
-                    : '当前所有注册用户均可登录，移出名单不会禁用账号。'),
-                const SizedBox(height: 12),
-                TextField(
-                    controller: account,
-                    decoration: InputDecoration(
-                        labelText: '网站手机号或邮箱',
-                        suffixIcon: IconButton(
-                            icon: const Icon(Icons.person_add_alt),
-                            tooltip: '添加成员',
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                      await widget.api.authorize(
-                                          key.text.trim(), account.text.trim());
-                                      if (!mounted) return;
-                                      account.clear();
-                                      await refresh();
-                                    })))),
-                for (final item in allowed!)
-                  ListTile(
-                      title: Text(item.name),
-                      subtitle: Text(item.pid),
-                      trailing: IconButton(
-                          tooltip: '移出白名单',
-                          icon: const Icon(Icons.person_remove_outlined),
-                          onPressed:
-                              busy ? null : () => run(() => revoke(item)))),
+      appBar: AppBar(
+        title: const Text('个人与系统设置'),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: AppColors.line2),
+        ),
+      ),
+      body: Column(
+        children: [
+          if (busy) const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+              children: [
+                _sectionCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _sectionTitle('账号与资料'),
+                      Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: AppColors.slate100,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(Icons.person_outline,
+                                size: 20, color: AppColors.slate600),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.api.store.lastAccount.isEmpty
+                                      ? '当前账号'
+                                      : widget.api.store.lastAccount,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                const Text(
+                                  '与站点账号共用，昵称同步生效',
+                                  style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppColors.slate500),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: name,
+                        maxLength: 20,
+                        decoration: const InputDecoration(
+                          labelText: '网站昵称',
+                          helperText: '修改后同步到网站和聊天，历史消息保留原昵称',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _sectionCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _sectionTitle('通知与版本'),
+                      if (Platform.isAndroid || Platform.isIOS) ...[
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('新消息通知',
+                              style: TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w500)),
+                          subtitle: Text(Platform.isIOS
+                              ? '通过 APNs 系统推送提醒，通知不显示正文'
+                              : '后台定期检查未读消息，通知不显示正文'),
+                          value: alerts,
+                          onChanged:
+                              busy ? null : (v) => setState(() => alerts = v),
+                        ),
+                        const Divider(height: 20),
+                      ],
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: AppColors.slate100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.system_update_outlined,
+                              size: 19, color: AppColors.slate600),
+                        ),
+                        title: const Text('检查更新',
+                            style: TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w500)),
+                        subtitle: const Text('获取最新客户端并校验安装'),
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppColors.slate100,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: const Text(
+                            'v${AppConfig.version}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.slate700,
+                            ),
+                          ),
+                        ),
+                        onTap: busy ? null : () => run(checkForUpdate),
+                      ),
+                    ],
+                  ),
+                ),
+                _sectionCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _sectionTitle('连接与代理'),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: AppColors.slate100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.dns_outlined,
+                              size: 19, color: AppColors.slate600),
+                        ),
+                        title: Text(widget.api.baseUrl,
+                            style: const TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w500)),
+                        subtitle: const Text('退出登录后可切换服务器'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: proxy,
+                        autocorrect: false,
+                        decoration: const InputDecoration(
+                          labelText: 'HTTP 代理',
+                          hintText: 'proxy.example.com:8080',
+                          helperText: '留空直连，适用于消息、文件和通话信令',
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: busy ? null : () => run(save),
+                        child: const Text('保存设置'),
+                      ),
+                    ],
+                  ),
+                ),
+                _sectionCard(
+                  child: Theme(
+                    data: Theme.of(context)
+                        .copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(top: 10),
+                      title: const Text('授权管理',
+                          style: TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600)),
+                      leading: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: AppColors.slate100,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.admin_panel_settings_outlined,
+                            size: 19, color: AppColors.slate600),
+                      ),
+                      onExpansionChanged: (open) {
+                        if (!open) {
+                          key.clear();
+                          setState(() => allowed = null);
+                        }
+                      },
+                      children: [
+                        TextField(
+                          controller: key,
+                          obscureText: true,
+                          enableSuggestions: false,
+                          autocorrect: false,
+                          onChanged: (_) => setState(() => allowed = null),
+                          decoration: const InputDecoration(
+                            labelText: '管理员令牌',
+                            helperText: '仅用于本次管理，不在设备保存',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(120, 40)),
+                            onPressed: busy ? null : () => run(refresh),
+                            child: const Text('查看白名单'),
+                          ),
+                        ),
+                        if (allowed != null) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            restricted == true
+                                ? '仅限白名单成员登录'
+                                : '当前所有注册用户均可登录，移出名单不会禁用账号。',
+                            style: const TextStyle(
+                                fontSize: 12.5, color: AppColors.slate500),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: account,
+                            decoration: InputDecoration(
+                              labelText: '网站手机号或邮箱',
+                              suffixIcon: IconButton(
+                                icon: const Icon(Icons.person_add_alt),
+                                tooltip: '添加成员',
+                                onPressed: busy
+                                    ? null
+                                    : () => run(() async {
+                                          await widget.api.authorize(
+                                              key.text.trim(),
+                                              account.text.trim());
+                                          if (!mounted) return;
+                                          account.clear();
+                                          await refresh();
+                                        }),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final item in allowed!)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(item.name,
+                                  style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500)),
+                              subtitle: Text(item.pid),
+                              trailing: IconButton(
+                                tooltip: '移出白名单',
+                                icon: const Icon(Icons.person_remove_outlined,
+                                    color: AppColors.critText),
+                                onPressed:
+                                    busy ? null : () => run(() => revoke(item)),
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
               ],
-            ]),
-        if (busy) const LinearProgressIndicator(),
-      ]),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

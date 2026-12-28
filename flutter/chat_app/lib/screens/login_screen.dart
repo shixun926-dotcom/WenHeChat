@@ -216,9 +216,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       boxShadow: const [
                         BoxShadow(
-                          color: Color(0x33000000),
-                          blurRadius: 12,
-                          offset: Offset(0, 4),
+                          color: AppColors.shadowColor3,
+                          blurRadius: 16,
+                          offset: Offset(0, 6),
                         ),
                       ],
                     ),

@@ -4,6 +4,18 @@
 
 ---
 
+## v0.3.3 · 2026-12-28 — 全端 Slate 单色系 UI 升级 & 首次应用内更新发版
+
+完整说明与验收见 [docs/chat-0.3.3.md](docs/chat-0.3.3.md)。
+
+- **版本号**：统一升至 **`0.3.3`**（Android `0.3.3+6` / Windows `0.3.3.0`），沿用 `v0.3.2` 服务端无需重启；Android 保持相同包名与调试证书支持覆盖升级。
+- **Windows 桌面端 UI 全面升级**：全量引入 Slate 11 档色阶、`--bg #f4f5fa` / `--card #fff` / `--line` / `--ink` 结构别名、5 组语义三件套与冷调阴影；登录页切换深色 Slate 渐变 + 同色光晕与单色轨道纸飞机 SVG；主界面保留单一主按钮（`发送` `#0f172a`）；危险按钮统一白底红字红边；在线状态改灰底深字语义圆点；未读徽标与群头像去彩色；消息气泡白卡阴影 + `--slate-100`。
+- **共享 WebRTC 通话界面（三端同步）**：`assets/rtc/call.css`（同步至 `ios/Runner/rtc/call.css`）切换深色 Slate 渐变 + 光晕，`#remote` 改 `transparent` 避免遮挡光晕；激活按钮反色 `#f8fafc` / `#0f172a`；接听 / 挂断采用对比度达标的 `#0a7a3c` / `#c42532`。
+- **Flutter 端细节补齐**：`theme.dart` 补充 `dialogTheme`、`switchTheme`、`popupMenuTheme`、`listTileTheme`；`settings_screen.dart` 升级为分组白卡 + 版本胶囊标签（消除 2 条异步上下文 info）；`login_screen.dart` 阴影去纯黑；`conversations_screen.dart` / `chat_screen.dart` / `message_bubble.dart` 补齐顶栏细线、附件按钮统一风格、`slate500` 对比度提升与显式图标色。
+- **验证**：12 组核心配色全部通过 WCAG **AA / AAA**；WebView2 实拍确认登录页、会话消息页与通话页视觉；Windows `0.3.3.0` 构建与 `node --check` 通过；Flutter `flutter test` **5 通过 / 1 可选跳过**、`flutter analyze` 0 error / 0 warning、Android `0.3.3+6` 签名校验通过。
+
+---
+
 ## v0.3.2 · 2026-12-28 — 摄像头/麦克风与音视频全端适配、混合猫咪图标 & 应用内自动更新
 
 完整说明、发版示例与部署验收见 [docs/chat-0.3.2.md](docs/chat-0.3.2.md)。

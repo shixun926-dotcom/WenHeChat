@@ -13,10 +13,10 @@
 <img class="logo" src="logo.png" alt="WenHeChat">
 <h1>WenHeChat</h1><p>与同事和客户保持联系</p>
 <svg class="art" viewBox="0 0 360 185" aria-hidden="true">
-<g fill="none" stroke="#56828d" stroke-width="1.5"><path d="M0 122Q100 194 195 85T360 60" stroke-dasharray="4 7"/><circle cx="185" cy="100" r="76" opacity=".45"/><ellipse cx="185" cy="100" rx="120" ry="38" transform="rotate(-24 185 100)" opacity=".5"/></g>
-<g fill="#92ead6"><circle cx="79" cy="139" r="6"/><circle cx="255" cy="71" r="4"/><circle cx="137" cy="41" r="3"/></g>
-<path d="M120 88L242 47 188 148 175 107Z" fill="#bcf4ee"/><path d="M175 107L242 47 158 101 155 128Z" fill="#23bcad"/><path d="M155 128L175 107 179 118Z" fill="#07857c"/></svg>
-<small>WenHeChat &nbsp; / &nbsp; WINDOWS &nbsp; 0.3.2</small>
+<g fill="none" stroke="rgba(255,255,255,.16)" stroke-width="1.4"><path d="M0 122Q100 194 195 85T360 60" stroke-dasharray="4 7"/><circle cx="185" cy="100" r="76" opacity=".5"/><ellipse cx="185" cy="100" rx="120" ry="38" transform="rotate(-24 185 100)" opacity=".55"/></g>
+<g fill="#cbd5e1" opacity=".75"><circle cx="79" cy="139" r="5"/><circle cx="255" cy="71" r="3.5"/><circle cx="137" cy="41" r="2.5"/></g>
+<path d="M120 88L242 47 188 148 175 107Z" fill="#f8fafc"/><path d="M175 107L242 47 158 101 155 128Z" fill="#94a3b8"/><path d="M155 128L175 107 179 118Z" fill="#475569"/></svg>
+<small>WenHeChat &nbsp; / &nbsp; WINDOWS &nbsp; 0.3.3</small>
 </section>
 <form id="login">
 <h2>账号登录</h2><p class="muted">使用已有的网站账号</p>
@@ -33,7 +33,7 @@
 <aside>
 <header><img class="smallLogo" src="logo.png" alt="WenHeChat"><div class="grow"><strong id="me"></strong><small id="status">连接中</small></div>
 <button id="settingsBtn" title="个人与系统设置">设置</button></header>
-<div class="search"><input type="search" id="search" placeholder="搜索会话、成员或最近消息"><button id="add" class="primary" title="发起会话">＋</button></div>
+<div class="search"><input type="search" id="search" placeholder="搜索会话、成员或最近消息"><button id="add" title="发起会话">＋</button></div>
 <div id="rooms"></div>
 </aside>
 <section class="empty" id="empty"><img class="logo" src="logo.png" alt="WenHeChat"><h2>开始一段对话</h2><p>选择左侧会话，或通过联系人发起单聊和群聊。</p><button class="primary" id="start">新建会话</button></section>
@@ -61,7 +61,7 @@
 <label><input type="checkbox" id="alerts"> 新消息桌面通知（程序运行时）</label>
 <p id="address"></p>
 <small>退出后可切换服务器和 HTTP 代理。媒体使用独立的 WebRTC 连接。</small>
-<div class="row actions"><button id="checkUpdate" type="button">检查更新</button><span class="grow"></span><button id="logout">退出登录</button><button class="primary" id="save">保存设置</button></div>
+<div class="row actions"><button id="checkUpdate" type="button">检查更新</button><span class="grow"></span><button id="logout" class="danger">退出登录</button><button class="primary" id="save">保存设置</button></div>
 <details id="avTest"><summary>摄像头与麦克风检测</summary>
 <label>麦克风<select id="micSelect"></select></label>
 <label>摄像头<select id="camSelect"></select></label>
