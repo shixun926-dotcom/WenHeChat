@@ -75,7 +75,7 @@ async function api(path, body, options = {}) {
   } catch (err) {
     if (err instanceof TypeError && host && server) {
       const reason = await diagnose(server);
-      if (reason === 'cors') throw Error('服务端版本过低或未放行桌面端来源，请先升级服务端到 0.3.0');
+      if (reason === 'cors') throw Error('服务端版本过低或未放行桌面端来源，请先升级服务端到 0.3.0 及以上');
       throw Error('连接失败，请检查代理、网络或服务器地址');
     }
     throw err;

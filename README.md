@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.3.0-087e71.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.1-087e71.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
@@ -117,11 +117,12 @@ flowchart LR
 
 | 版本 | 发布时间 | 定位 | 关键更新 |
 |---|---|---|---|
+| **v0.3.1** | `2026-12-28` | iOS 推送与来电唤醒 | 新增 **iOS APNs 常规消息推送**（隐私安全不带正文 + 未读角标）与 **PushKit + CallKit 来电唤醒** 全链路（JDK 21 HTTP/2 ES256 `.p8` 客户端、设备令牌管理与换号覆盖、离线待接重放/`sync`）；修复 MySQL 5.7 联合唯一索引 767 字节限制（改用 `ascii` 索引）；同步升级客户端至 `0.3.1`（Android `versionCode=4`）。 |
 | **v0.3.0** | `2026-12-28` | 跨端正式版 & 品牌升级 | 统一更名 **WenHeChat** 与全端猫咪 Logo；新增 **Windows x64 桌面端**；新增 **20 MiB 私密文件消息**、**WebRTC 语音/视频通话**、**昵称同步**、**HTTP 代理**、**安卓后台未读提醒**、**白名单实时吊销**；修复 PC/安卓多处隐患并完成线上 `wenheblue.cn` 部署验收。 |
 | **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
 | **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
 
-> **向后兼容性**：`v0.2.0` 安卓客户端仍可与 `v0.3.0` 服务端互通文字和图片消息；双方均升级至 `v0.3.0` 后可使用文件传输与音视频通话。
+> **向后兼容性**：`v0.3.1` 与 `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。
 
 ---
 
@@ -151,7 +152,9 @@ WenHeChat/
 │   ├── src/main/                 # ChatService / ChatController / ChatWebSocketHandler / ChatCalls
 │   └── src/test/                 # 集成测试与多设备通话信令测试
 ├── docs/
-│   ├── chat-0.3.0.md             # 完整安装、环境变量、部署、回退与验收手册
+│   ├── chat-0.3.1.md             # v0.3.1 更新说明、部署状态与验收清单
+│   ├── ios-apns-callkit.md       # iOS APNs 与 PushKit/CallKit 配置指南
+│   ├── chat-0.3.0.md             # 基础安装、环境变量、部署与回退手册
 │   └── screenshots/              # 界面截图
 ├── CHANGELOG.md                  # 详细版本更新日志
 └── LICENSE                       # MIT + NO CLAUDE License (MITNC-1.0)
@@ -169,7 +172,7 @@ WenHeChat/
 ./desktop/chat/build.ps1
 ```
 
-脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 7 档圆角 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.0-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
+脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 7 档圆角 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.1-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
 
 ### 2. Android 客户端测试与构建
 

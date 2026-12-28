@@ -4,20 +4,23 @@
 
 ---
 
-## 2026-12-28（增量）· 新增 iOS APNs 消息推送与 PushKit/CallKit 来电唤醒
+## v0.3.1 · 2026-12-28 — iOS APNs 消息推送、PushKit/CallKit 来电唤醒 & MySQL 索引修复
 
-详细配置与真机验收清单见 [docs/ios-apns-callkit.md](docs/ios-apns-callkit.md)。
+完整说明与验收见 [docs/chat-0.3.1.md](docs/chat-0.3.1.md) 和 [docs/ios-apns-callkit.md](docs/ios-apns-callkit.md)。
 
+- **版本号**：统一升至 **`0.3.1`**（Android `0.3.1+4` / Windows `0.3.1.0`），与 `v0.3.0` 客户端完全互通，Android 沿用相同包名与 Debug 证书支持覆盖安装。
 - **服务端（零新增 Maven 依赖）**：
   - 新增 `chat_push_device` 表（`(token_kind, device_token)` 唯一，换号自动覆盖归属）。
+  - **MySQL 5.7 索引兼容修复**：线上联合唯一索引存在 767 字节限制（`utf8mb4` 下达 1088 字节），已将 `token_kind` 与 `device_token` 改为 `CHARACTER SET ascii COLLATE ascii_general_ci`（索引仅 272 字节）并在生产库建表核验。
   - 新增 `ApnsClient`（JDK 21 HTTP/2 + `SHA256withECDSAinP1363Format` ES256 `.p8` JWT 签名与 50 分钟缓存；支持 `alert` / `voip` 与 Sandbox / Production 网关；自动识别并清理 `410` / `Unregistered` / `BadDeviceToken` / `DeviceTokenNotForTopic`）。
   - 新增 `ChatPushService` 与 `POST` / `DELETE /api/chat/push/devices`；常规通知不带正文，仅标题、发送者提示与总未读角标；严格白名单移出时自动清空推送令牌。
   - `ChatCalls` 扩展 `platform` 识别、无在线 iOS 会话时触发 VoIP 唤醒、忙线保护、上线重放 `invite` 与 `sync` 校正。
-  - `blog.chat.apns.enabled` 默认 `false`，已部署上线且幂等创建 `chat_push_device` 表，填入 Apple `.p8` 参数后即可启用。
-- **Flutter 与 iOS 原生**：
+  - `blog.chat.apns.enabled` 默认 `false`，已部署至 `wenheblue.cn`（备份于 `/opt/wenheblue/backups/chat-apns-20261228111821/`），填入 Apple `.p8` 参数后即可启用。
+- **Windows 与 Flutter / iOS 原生**：
+  - Windows `0.3.1` 同步登录页版本角标与诊断提示（`请先升级服务端到 0.3.0 及以上`）。
   - `store.dart` / `api.dart` / `chat_socket.dart` / `conversations_screen.dart` / `settings_screen.dart` 完成令牌同步、冷启动动作缓存补发、点击通知跳转、前台当前会话静默与 iOS 通知开关。
   - 新增 `CallKitManager.swift`、`PushManager.swift`、`Runner.entitlements`，更新 `AppDelegate.swift`、`Info.plist` 与 `project.pbxproj`（在 `didFinishLaunchingWithOptions` 同步注册 `PKPushRegistry`，VoIP 回调内同步调用 `reportNewIncomingCall`）。
-- **验证**：服务端 `mvn package` **25/25** 通过，Flutter `flutter test` **4 通过 / 1 可选跳过**、`flutter analyze` 无新增问题；macOS / Xcode 签名与 iPhone 真机推送待后续在 macOS 环境验收。
+- **验证**：服务端 `mvn package` **25/25** 通过，Flutter `flutter test` **4 通过 / 1 可选跳过**、`flutter analyze` 无新增问题；Windows `0.3.1` 与 Android `0.3.1+4` 安装包已重新构建校验；macOS / Xcode 签名与 iPhone 真机推送待后续在 macOS 环境验收。
 
 ---
 

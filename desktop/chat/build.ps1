@@ -81,4 +81,4 @@ try {
 
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/win32icon:$build\chat.ico" "/out:$out\WenHeChat.exe" "/r:$out\Microsoft.Web.WebView2.Core.dll" "/r:$out\Microsoft.Web.WebView2.WinForms.dll" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\Program.cs"
 if ($LASTEXITCODE -ne 0) { throw "Windows compile failed" }
-Compress-Archive "$out\*" "$build\WenHeChat-0.3.0-win-x64.zip" -Force
+Compress-Archive "$out\*" "$build\WenHeChat-0.3.1-win-x64.zip" -Force

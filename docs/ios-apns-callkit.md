@@ -1,8 +1,8 @@
-# iOS APNs 消息推送与 CallKit 来电集成手册
+# WenHeChat 0.3.1 · iOS APNs 消息推送与 CallKit 来电集成手册
 
-本文档说明 **WenHeChat** 已实现的 APNs 常规消息推送、PushKit VoIP 唤醒与 CallKit 系统级来电界面，以及在 macOS / Xcode 上完成签名与真机验收的步骤。
+本文档说明 **WenHeChat `0.3.1`** 已实现的 APNs 常规消息推送、PushKit VoIP 唤醒与 CallKit 系统级来电界面，以及在 macOS / Xcode 上完成签名与真机验收的步骤。
 
-> **当前环境边界**：本轮开发与验证在 Windows 主机完成。服务端 APNs HTTP/2 客户端、JWT ES256 签名、设备令牌管理、离线待接通话唤醒与重放逻辑均已通过自动化测试；Flutter Dart 端单测与 iOS plist/pbxproj 结构校验已通过。**由于缺少 macOS、Xcode、Apple Developer 账号（`.p8` 私钥）与 iPhone 真机，尚未执行 Xcode 编译签名及 Apple 网关真实投递联调。**
+> **当前状态**：`0.3.1` 服务端已部署至 `wenheblue.cn`，生产 MySQL `chat_push_device` 表（采用 `ascii` 字符集索引兼容 MySQL 5.7 的 767 字节限制）已创建并核验，APNs 默认关闭（`CHAT_APNS_ENABLED=false`），待上传 `.p8` 私钥与配置环境变量即可启用。由于本机为 Windows 环境，缺少 macOS、Xcode、Apple Developer 账号与 iPhone 真机，尚未执行 Xcode 编译签名及 Apple 网关真实投递联调。
 
 ---
 
