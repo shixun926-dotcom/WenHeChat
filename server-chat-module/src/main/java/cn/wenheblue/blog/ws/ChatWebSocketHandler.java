@@ -1,5 +1,6 @@
 package cn.wenheblue.blog.ws;
 
+import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
 import cn.wenheblue.blog.config.BlogProperties;
@@ -52,10 +53,11 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     private final Map<WebSocketSession, SessionState> sessions = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeat;
 
-    public ChatWebSocketHandler(ObjectMapper mapper, ChatService chat, BlogProperties properties) {
+    public ChatWebSocketHandler(ObjectMapper mapper, ChatService chat, ChatPushService pushService,
+                                BlogProperties properties) {
         this.mapper = mapper;
         this.chat = chat;
-        this.calls = new ChatCalls(chat, this::send);
+        this.calls = new ChatCalls(chat, this::send, pushService::notifyIncomingCall);
         this.heartbeatIntervalMs = properties.getWebSocket().getHeartbeatIntervalMs();
         this.heartbeatTimeoutMs = properties.getWebSocket().getHeartbeatTimeoutMs();
         this.heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {

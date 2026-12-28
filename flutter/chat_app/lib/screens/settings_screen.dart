@@ -56,8 +56,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!ApiClient.validProxy(route)) throw ApiException('代理格式应为 主机:端口');
     if (name.text.trim() != store.myName) await api.setName(name.text.trim());
     await store.setAlerts(alerts);
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       await ChatSocket.device.invokeMethod('notifications', alerts);
+    }
+    if (Platform.isIOS) {
+      if (alerts) {
+        await widget.socket.syncCachedPushTokens(includeApns: true);
+      } else {
+        try {
+          await api.unregisterPushDevice(
+            tokenKind: 'apns',
+            deviceToken: store.apnsToken.isEmpty ? null : store.apnsToken,
+          );
+        } catch (_) {}
+      }
     }
     if (store.proxy != route) {
       await store.setProxy(route);
@@ -105,11 +117,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             maxLength: 20,
             decoration: const InputDecoration(
                 labelText: '网站昵称', helperText: '修改后同步到网站和聊天，历史消息保留原昵称')),
-        if (Platform.isAndroid)
+        if (Platform.isAndroid || Platform.isIOS)
           SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: const Text('新消息通知'),
-              subtitle: const Text('后台定期检查未读消息，通知不显示正文'),
+              subtitle: Text(Platform.isIOS
+                  ? '通过 APNs 系统推送提醒，通知不显示正文'
+                  : '后台定期检查未读消息，通知不显示正文'),
               value: alerts,
               onChanged: busy ? null : (v) => setState(() => alerts = v)),
         const Divider(height: 34),

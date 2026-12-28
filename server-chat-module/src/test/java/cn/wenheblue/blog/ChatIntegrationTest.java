@@ -1,5 +1,6 @@
 package cn.wenheblue.blog;
 
+import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
 import cn.wenheblue.blog.chat.dto.ChatViews;
 import cn.wenheblue.blog.common.BizException;
@@ -27,6 +28,7 @@ import static org.assertj.core.api.Assertions.*;
 })
 class ChatIntegrationTest {
     @Autowired ChatService chat;
+    @Autowired ChatPushService push;
     @Autowired BlogProperties properties;
     @Autowired GameUserMapper users;
     @Autowired SiteAuthService auth;
@@ -105,5 +107,30 @@ class ChatIntegrationTest {
         assertThatThrownBy(() -> chat.callPeer(a.pid(),room)).isInstanceOf(BizException.class);
         chat.updateNickname(a,"产品部");
         assertThat(auth.userByPid(a.pid()).nickname()).isEqualTo("产品部");
+    }
+
+    @Test void pushDeviceRegistrationReassignmentAndUnreadCount() {
+        String token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        push.registerDevice(a, new ChatViews.PushDeviceRequest("ios", "apns", token.toUpperCase(), "sandbox"));
+        push.registerDevice(a, new ChatViews.PushDeviceRequest("ios", "voip", token, "production"));
+        // 切换账号登录同一台设备时应覆盖归属而非报错
+        push.registerDevice(b, new ChatViews.PushDeviceRequest("ios", "voip", token, "sandbox"));
+
+        assertThatThrownBy(() -> push.registerDevice(a,
+                new ChatViews.PushDeviceRequest("android", "apns", token, "production")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> push.registerDevice(a,
+                new ChatViews.PushDeviceRequest("ios", "apns", "not-hex-token", "production")))
+                .isInstanceOf(BizException.class);
+
+        chat.sendMessage(a, new ChatViews.SendMessageRequest(room, "text", "测试未读角标", null, "badge-1"));
+        assertThat(chat.totalUnread(b.pid())).isEqualTo(1);
+        assertThat(chat.totalUnread(a.pid())).isZero();
+
+        // 默认未启用 APNs 凭证时返回 false，保持现有离线判定行为
+        assertThat(push.notifyIncomingCall(b.pid(), "call-test-0001", room, "Alice", false)).isFalse();
+
+        push.unregisterDevice(b, "voip", token);
+        push.unregisterDevice(a, null, null);
     }
 }

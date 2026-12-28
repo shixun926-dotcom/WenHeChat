@@ -56,3 +56,16 @@ CREATE TABLE IF NOT EXISTS chat_ws_ticket (
   PRIMARY KEY (ticket),
   KEY idx_chat_ticket_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS chat_push_device (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  user_pid VARCHAR(64) NOT NULL,
+  platform VARCHAR(16) NOT NULL,
+  token_kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
+  device_token VARCHAR(256) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
+  environment VARCHAR(16) NOT NULL DEFAULT 'production',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_chat_push_token (token_kind, device_token),
+  KEY idx_chat_push_user (user_pid, token_kind)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

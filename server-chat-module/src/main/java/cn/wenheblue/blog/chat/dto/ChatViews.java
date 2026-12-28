@@ -59,4 +59,10 @@ public final class ChatViews {
     public record MarkReadRequest(Long conversationId, Long messageId) { }
 
     public record WhitelistRequest(@NotBlank(message = "账号不能为空") String account) { }
+
+    public record PushDeviceRequest(
+            @NotBlank(message = "缺少平台标识") String platform,
+            @NotBlank(message = "缺少令牌类型") String tokenKind,
+            @NotBlank(message = "缺少设备令牌") @Size(min = 32, max = 256, message = "设备令牌长度无效") String deviceToken,
+            String environment) { }
 }

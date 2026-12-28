@@ -26,28 +26,141 @@ class ChatSocket {
   final StreamController<ChatMessage> _messages =
       StreamController<ChatMessage>.broadcast();
   final StreamController<String> _status = StreamController<String>.broadcast();
+  final StreamController<int> _openConversations =
+      StreamController<int>.broadcast();
+  final List<String> _pendingCallActions = [];
 
   static const device = MethodChannel('wenhe/chat');
   String? _callId;
   HttpClient? _transport;
 
   ChatSocket({required this.api}) {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       device.setMethodCallHandler((call) async {
-        if (_disposed || call.method != 'signal') return;
-        final frame = jsonDecode(call.arguments as String);
-        if (frame['callId'] != _callId) return;
-        if (frame['type'] == 'closed') {
-          _callId = null;
-        } else if (frame['type'] == 'call') {
-          _channel?.sink.add(call.arguments);
+        if (_disposed) return;
+        if (call.method == 'signal') {
+          final frame = jsonDecode(call.arguments as String);
+          if (frame['callId'] != _callId) return;
+          if (frame['type'] == 'closed') {
+            _callId = null;
+          } else if (frame['type'] == 'call') {
+            _channel?.sink.add(call.arguments);
+          }
+          return;
+        }
+        if (call.method == 'registerPush' && call.arguments is Map) {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final kind = (args['tokenKind'] ?? '').toString();
+          final token = (args['deviceToken'] ?? '').toString();
+          final env = (args['environment'] ?? 'production').toString();
+          if (kind.isEmpty || token.isEmpty) return;
+          await api.store.setPushToken(
+            kind: kind,
+            token: token,
+            environment: env,
+          );
+          if (api.store.token.isEmpty) return;
+          if (kind == 'apns' && !api.store.alerts) return;
+          try {
+            await api.registerPushDevice(
+              tokenKind: kind,
+              deviceToken: token,
+              environment: env,
+            );
+          } catch (_) {
+            // 网络暂时不可用时留待下次进入会话页重试同步。
+          }
+          return;
+        }
+        if (call.method == 'openConversation') {
+          final rawId = call.arguments;
+          final id = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
+          if (id != null && id > 0 && !_openConversations.isClosed) {
+            _openConversations.add(id);
+          }
+          return;
+        }
+        if (call.method == 'callAction' && call.arguments is Map) {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final id = (args['callId'] ?? '').toString();
+          final action = (args['action'] ?? '').toString();
+          if (id.isEmpty || action.isEmpty) return;
+          if (action == 'accept' || action == 'end' || action == 'sync') {
+            if (action == 'accept') _callId = id;
+            if (action == 'end' && _callId == id) _callId = null;
+            final payload = jsonEncode({
+              'type': 'call',
+              'action': action,
+              'callId': id,
+            });
+            if (isConnected && _channel != null) {
+              _channel!.sink.add(payload);
+            } else {
+              _pendingCallActions.add(payload);
+              unawaited(ensureConnected());
+            }
+          }
         }
       });
     }
   }
 
+  /// 将本地缓存的 iOS APNs / VoIP 令牌同步至当前登录账号，并拉取冷启动期间原生暂存的事件。
+  Future<void> syncCachedPushTokens({bool includeApns = true}) async {
+    if (!Platform.isIOS || api.store.token.isEmpty) return;
+    try {
+      await device.invokeMethod('syncNativeState');
+    } catch (_) {}
+    final env = api.store.pushEnv;
+    final voip = api.store.voipToken;
+    if (voip.isNotEmpty) {
+      try {
+        await api.registerPushDevice(
+          tokenKind: 'voip',
+          deviceToken: voip,
+          environment: env,
+        );
+      } catch (_) {}
+    }
+    final apns = api.store.apnsToken;
+    if (includeApns && api.store.alerts && apns.isNotEmpty) {
+      try {
+        await api.registerPushDevice(
+          tokenKind: 'apns',
+          deviceToken: apns,
+          environment: env,
+        );
+      } catch (_) {}
+    }
+  }
+
   Future<void> startCall(int conversationId, String name, bool video,
       {String? incoming}) async {
+    if (Platform.isIOS) {
+      if (_callId != null || !isConnected) {
+        throw ApiException('请等待当前通话结束或网络恢复');
+      }
+      final id = incoming ?? ApiClient.newClientMsgId();
+      _callId = id;
+      try {
+        await device.invokeMethod('startOutgoingCall', {
+          'callId': id,
+          'name': name,
+          'video': video,
+        });
+        _channel?.sink.add(jsonEncode({
+          'type': 'call',
+          'action': 'invite',
+          'callId': id,
+          'conversationId': conversationId,
+          'video': video,
+        }));
+      } catch (_) {
+        if (_callId == id) _callId = null;
+        throw ApiException('无法拉起系统通话界面（CallKit）');
+      }
+      return;
+    }
     if (!Platform.isAndroid) throw ApiException('当前平台暂未开放通话');
     if (_callId != null || !isConnected) throw ApiException('请等待当前通话结束或网络恢复');
     final id = incoming ?? ApiClient.newClientMsgId();
@@ -72,10 +185,15 @@ class ChatSocket {
     }
   }
 
-  void _endCall() {
-    if (_callId == null) return;
+  void _endCall({String reason = '通话已结束'}) {
+    final id = _callId;
+    if (id == null) return;
     _callId = null;
-    device.invokeMethod('closeCall');
+    if (Platform.isIOS) {
+      device.invokeMethod('endCall', {'callId': id, 'reason': reason});
+    } else if (Platform.isAndroid) {
+      device.invokeMethod('closeCall');
+    }
   }
 
   Future<void> _signal(Map<String, dynamic> frame) async {
@@ -86,6 +204,16 @@ class ChatSocket {
         final name = (frame['name'] ?? '').toString();
         final conversationId = (frame['conversationId'] as num).toInt();
         final video = frame['video'] == true;
+        if (Platform.isIOS) {
+          _callId = id;
+          await device.invokeMethod('reportIncomingCall', {
+            'callId': id,
+            'conversationId': conversationId,
+            'name': name,
+            'video': video,
+          });
+          return;
+        }
         if (api.store.alerts && Platform.isAndroid) {
           await device.invokeMethod('notify', '$name 邀请你通话');
         }
@@ -93,6 +221,14 @@ class ChatSocket {
       } catch (_) {
         _channel?.sink
             .add(jsonEncode({'type': 'call', 'action': 'end', 'callId': id}));
+      }
+    } else if (Platform.isIOS) {
+      if (frame['action'] == 'end') {
+        if (_callId == id) _callId = null;
+        await device.invokeMethod('endCall', {
+          'callId': id,
+          'reason': (frame['reason'] ?? '对方已挂断').toString(),
+        });
       }
     } else if (id == _callId) {
       await device.invokeMethod('signal', jsonEncode(frame));
@@ -102,6 +238,7 @@ class ChatSocket {
 
   Stream<ChatMessage> get messages => _messages.stream;
   Stream<String> get status => _status.stream;
+  Stream<int> get openConversations => _openConversations.stream;
   String get lastStatus => _lastStatus;
   bool get isConnected => _lastStatus == 'connected';
 
@@ -142,8 +279,18 @@ class ChatSocket {
       }
       _attempt = 0;
       _emitStatus('connected');
-      if (Platform.isAndroid) {
-        channel.sink.add(jsonEncode({'type': 'call', 'action': 'ready'}));
+      if (Platform.isAndroid || Platform.isIOS) {
+        channel.sink.add(jsonEncode({
+          'type': 'call',
+          'action': 'ready',
+          'platform': Platform.isIOS ? 'ios' : 'android',
+        }));
+      }
+      if (_pendingCallActions.isNotEmpty) {
+        for (final pending in List<String>.from(_pendingCallActions)) {
+          channel.sink.add(pending);
+        }
+        _pendingCallActions.clear();
       }
       _subscription = channel.stream.listen(
         _onData,
@@ -229,11 +376,14 @@ class ChatSocket {
     _disposed = true;
     _endCall();
     _transport?.close(force: true);
-    if (Platform.isAndroid) device.setMethodCallHandler(null);
+    if (Platform.isAndroid || Platform.isIOS) {
+      device.setMethodCallHandler(null);
+    }
     _retryTimer?.cancel();
     _subscription?.cancel();
     _channel?.sink.close();
     _messages.close();
     _status.close();
+    _openConversations.close();
   }
 }

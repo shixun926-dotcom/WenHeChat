@@ -38,6 +38,52 @@ void main() {
     expect(store.proxy, 'localhost:8000');
   });
 
+  test('push tokens persist across logout and register/unregister endpoints work',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AuthStore();
+    await store.init();
+    await store.setPushToken(
+        kind: 'apns', token: 'a' * 64, environment: 'sandbox');
+    await store.setPushToken(
+        kind: 'voip', token: 'b' * 64, environment: 'sandbox');
+    await store.saveSession(
+        token: 'tok', pid: 'u1', name: 'Alice', baseUrl: 'http://127.0.0.1:1');
+    await store.clear();
+    expect(store.apnsToken, 'a' * 64);
+    expect(store.voipToken, 'b' * 64);
+    expect(store.pushEnv, 'sandbox');
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String>[];
+    final sub = server.listen((req) async {
+      final body = await utf8.decoder.bind(req).join();
+      seen.add('${req.method} ${req.uri} $body');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'code': 0, 'data': null}));
+      await req.response.close();
+    });
+    addTearDown(sub.cancel);
+
+    await store.saveSession(
+        token: 'tok2',
+        pid: 'u2',
+        name: 'Bob',
+        baseUrl: 'http://127.0.0.1:${server.port}');
+    final api = ApiClient(baseUrl: store.baseUrl, store: store);
+    await api.registerPushDevice(
+      tokenKind: 'voip',
+      deviceToken: 'b' * 64,
+      environment: 'sandbox',
+    );
+    await api.unregisterPushDevice(tokenKind: 'voip', deviceToken: 'b' * 64);
+    expect(seen.first, startsWith('POST /api/chat/push/devices '));
+    expect(seen.first, contains('"tokenKind":"voip"'));
+    expect(seen.last,
+        startsWith('DELETE /api/chat/push/devices?tokenKind=voip&deviceToken='));
+  });
+
   test('HTTP client sends authenticated requests through the configured proxy',
       () async {
     final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

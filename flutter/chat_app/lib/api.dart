@@ -242,6 +242,37 @@ class ApiClient {
     await _request('POST', '/api/auth/logout');
   }
 
+  Future<void> registerPushDevice({
+    required String tokenKind,
+    required String deviceToken,
+    required String environment,
+  }) async {
+    await _request('POST', '/api/chat/push/devices', body: {
+      'platform': 'ios',
+      'tokenKind': tokenKind,
+      'deviceToken': deviceToken,
+      'environment': environment,
+    });
+  }
+
+  Future<void> unregisterPushDevice({
+    String? tokenKind,
+    String? deviceToken,
+  }) async {
+    final query = <String, dynamic>{};
+    if (tokenKind != null && tokenKind.isNotEmpty) {
+      query['tokenKind'] = tokenKind;
+    }
+    if (deviceToken != null && deviceToken.isNotEmpty) {
+      query['deviceToken'] = deviceToken;
+    }
+    await _request(
+      'DELETE',
+      '/api/chat/push/devices',
+      query: query.isEmpty ? null : query,
+    );
+  }
+
   Future<List<dynamic>> iceServers() async {
     final data = await _request('GET', '/api/chat/rtc');
     return data['value'] as List<dynamic>? ?? [];

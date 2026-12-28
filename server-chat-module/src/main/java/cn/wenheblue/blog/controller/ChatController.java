@@ -1,5 +1,6 @@
 package cn.wenheblue.blog.controller;
 
+import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
 import cn.wenheblue.blog.chat.dto.ChatViews;
 import cn.wenheblue.blog.common.ApiResponse;
@@ -34,10 +35,12 @@ public class ChatController {
     private static final String ADMIN_HEADER = "X-Chat-Admin-Token";
 
     private final ChatService chat;
+    private final ChatPushService push;
     private final SiteAuthService auth;
 
-    public ChatController(ChatService chat, SiteAuthService auth) {
+    public ChatController(ChatService chat, ChatPushService push, SiteAuthService auth) {
         this.chat = chat;
+        this.push = push;
         this.auth = auth;
     }
 
@@ -53,6 +56,25 @@ public class ChatController {
     public ApiResponse<Void> profile(@RequestHeader(value = "Authorization", required = false) String authorization,
                                      @Valid @RequestBody ChatViews.ProfileRequest request) {
         chat.updateNickname(auth.requireUser(SiteAuthService.parseToken(authorization)), request.nickname());
+        return ApiResponse.ok(null);
+    }
+
+    /** 注册/更新 iOS APNs 或 PushKit VoIP 设备令牌。 */
+    @PostMapping("/push/devices")
+    public ApiResponse<Void> registerPushDevice(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ChatViews.PushDeviceRequest request) {
+        push.registerDevice(auth.requireUser(SiteAuthService.parseToken(authorization)), request);
+        return ApiResponse.ok(null);
+    }
+
+    /** 登出或关闭通知时注销推送令牌；不传 deviceToken 则移除当前用户全部设备令牌。 */
+    @DeleteMapping("/push/devices")
+    public ApiResponse<Void> unregisterPushDevice(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(required = false) String tokenKind,
+            @RequestParam(required = false) String deviceToken) {
+        push.unregisterDevice(auth.requireUser(SiteAuthService.parseToken(authorization)), tokenKind, deviceToken);
         return ApiResponse.ok(null);
     }
 

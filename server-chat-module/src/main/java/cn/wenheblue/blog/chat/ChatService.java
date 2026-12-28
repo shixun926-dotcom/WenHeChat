@@ -167,6 +167,21 @@ public class ChatService {
 
     public boolean restricted() { return properties.getChat().isRequireWhitelist(); }
 
+    public long totalUnread(String pid) {
+        if (pid == null || pid.isBlank()) return 0;
+        List<ChatMember> mine = memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getUserPid, pid));
+        long total = 0;
+        for (ChatMember member : mine) {
+            long lastRead = member.getLastReadMessageId() == null ? 0 : member.getLastReadMessageId();
+            total += messageMapper.selectCount(new LambdaQueryWrapper<ChatMessage>()
+                    .eq(ChatMessage::getConversationId, member.getConversationId())
+                    .ne(ChatMessage::getSenderPid, pid)
+                    .gt(ChatMessage::getId, lastRead));
+        }
+        return total;
+    }
+
     public void updateNickname(SiteAuthService.AuthUser user, String nickname) {
         requireWhitelisted(user.pid());
         String name = nickname.trim();

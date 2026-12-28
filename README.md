@@ -58,6 +58,7 @@
 | **新消息通知** | ✅ 托盘 | ✅ 实时 + 后台 | 安卓后台约每 15 分钟检查未读（通知不展示正文，保护隐私） |
 | **授权白名单管理** | ✅ | ✅ | 应用内输入独立管理员令牌管理成员，严格模式下移除后实时踢下线 |
 | **统一昵称同步** | ✅ | ✅ | 修改后同步到网站与聊天，历史消息保留发送时原昵称 |
+| **iOS APNs & CallKit** | — | — | 代码已就绪（`PushManager` / `CallKitManager`），待 macOS/Xcode 签名与补齐媒体层 |
 
 ---
 
@@ -191,7 +192,7 @@ flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
 
 `server-chat-module/` 展示了聊天模块在 Spring Boot 宿主项目（`cn.wenheblue.blog`）中的完整源码与建表脚本：
 
-- **表结构**：在 MySQL 中幂等执行 [`server-chat-module/schema-chat.sql`](server-chat-module/schema-chat.sql)（5 张表：`chat_whitelist`、`chat_conversation`、`chat_member`、`chat_message`、`chat_ws_ticket`）。
+- **表结构**：在 MySQL 中幂等执行 [`server-chat-module/schema-chat.sql`](server-chat-module/schema-chat.sql)（6 张表：`chat_whitelist`、`chat_conversation`、`chat_member`、`chat_message`、`chat_ws_ticket`、`chat_push_device`）。
 - **反向代理**：在 Nginx 中单独配置 `location = /api/chat/files`（`client_max_body_size 21m;`、`proxy_read_timeout 120s;`），并保留 `/api/` 与 `/ws/` 的 WebSocket 升级头。
 - **CORS / WebSocket 来源**：放行桌面端虚拟来源 `https://chat-desktop.invalid` 以及站点域名。
 - **关键环境变量**：
@@ -203,8 +204,11 @@ flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
 | `CHAT_FILE_DIR` | 私有附件目录（需运行用户如 `www-data` 可写，远离静态站点目录） |
 | `CHAT_STUN_URL` / `CHAT_TURN_URL` | 可选音视频穿透/中继地址 |
 | `CHAT_TURN_USER` / `CHAT_TURN_PASSWORD` | 可选 TURN 凭证（仅配置受限中继凭证） |
+| `CHAT_APNS_ENABLED` | `false`（默认）/ `true` 开启 iOS APNs 消息推送与 PushKit VoIP 来电唤醒 |
+| `CHAT_APNS_TEAM_ID` / `CHAT_APNS_KEY_ID` / `CHAT_APNS_KEY_PATH` | Apple 10 位 Team ID、Key ID 与 `.p8` 私钥路径 |
+| `CHAT_APNS_BUNDLE_ID` / `CHAT_APNS_ENV` | 默认 `com.wenheblue.chatApp` 与 `production`（单设备可按构建自动上报） |
 
-更多上线、回退、容灾与验收清单请查阅 [docs/chat-0.3.0.md](docs/chat-0.3.0.md)。
+更多上线、回退、容灾与验收清单请查阅 [docs/chat-0.3.0.md](docs/chat-0.3.0.md) 与 [docs/ios-apns-callkit.md](docs/ios-apns-callkit.md)。
 
 ---
 
@@ -212,9 +216,9 @@ flutter test --dart-define=CHAT_FIXTURE_PASSWORD=你的测试密码
 
 仓库内已包含 Flutter `ios/Runner` 工程，并已同步 **`WenHeChat`** 显示名与全部 **15 档无透明通道猫咪 AppIcon**。登录、会话、联系人、历史分页、代理与权限管理均可直接复用，后续在 macOS / Xcode 环境中补齐以下能力即可出包：
 
+- [x] Swift 端接入 APNs 消息推送、PushKit VoIP 唤醒与 CallKit 系统级来电界面（`PushManager.swift` / `CallKitManager.swift`，待 macOS 签名与真机验收）
 - [ ] Swift 端文件选择与导出通道（对齐 Android `wenhe/chat` MethodChannel）
-- [ ] 补齐麦克风权限描述与 iOS WebRTC / 音频会话管理
-- [ ] 接入 APNs 消息推送，及可选 PushKit + CallKit 后台来电唤醒
+- [ ] iOS 音视频媒体层（`WKWebView` 复用 `assets/rtc/` 或 `flutter_webrtc`）
 - [ ] 正式签名与 TestFlight 分发流程
 - [ ] 多实例部署场景下的跨节点消息与通话信令路由（当前通话信令与实时连接在单进程内维护）
 

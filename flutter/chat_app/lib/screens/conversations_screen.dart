@@ -35,6 +35,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
 
   StreamSubscription<ChatMessage>? _messageSub;
   StreamSubscription<String>? _statusSub;
+  StreamSubscription<int>? _openConvSub;
   Timer? _reloadTimer;
   Timer? _searchDebounce;
 
@@ -55,9 +56,25 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     api = ApiClient(baseUrl: widget.store.baseUrl, store: widget.store);
     socket = ChatSocket(api: api);
     _status = socket.lastStatus;
-    if (Platform.isAndroid && widget.store.alerts) {
+    if ((Platform.isAndroid || Platform.isIOS) && widget.store.alerts) {
       ChatSocket.device.invokeMethod('notifications', true);
     }
+    if (Platform.isIOS) {
+      unawaited(socket.syncCachedPushTokens());
+    }
+    _openConvSub = socket.openConversations.listen((convId) {
+      if (!mounted) return;
+      final match = _items.where((c) => c.id == convId);
+      if (match.isNotEmpty) {
+        _open(match.first);
+      } else {
+        unawaited(_load().then((_) {
+          if (!mounted) return;
+          final refreshed = _items.where((c) => c.id == convId);
+          if (refreshed.isNotEmpty) _open(refreshed.first);
+        }));
+      }
+    });
     _messageSub = socket.messages.listen((msg) {
       _scheduleReload();
       if (!widget.store.alerts ||
@@ -89,6 +106,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     _searchDebounce?.cancel();
     _messageSub?.cancel();
     _statusSub?.cancel();
+    _openConvSub?.cancel();
     _searchController.dispose();
     socket.dispose();
     super.dispose();
@@ -151,6 +169,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     _leaving = true;
     if (Platform.isAndroid) {
       await ChatSocket.device.invokeMethod('notifications', false);
+    }
+    if (Platform.isIOS) {
+      try {
+        await api.unregisterPushDevice();
+      } catch (_) {}
+      try {
+        await ChatSocket.device.invokeMethod('notifications', false);
+      } catch (_) {}
     }
     unawaited(api.logout().catchError((_) {}));
     await widget.store.clear();
@@ -228,6 +254,10 @@ class _ConversationsScreenState extends State<ConversationsScreen>
 
   Future<void> _open(Conversation conversation) async {
     _openId = conversation.id;
+    if (Platform.isIOS) {
+      unawaited(ChatSocket.device
+          .invokeMethod('setActiveConversation', conversation.id));
+    }
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ChatScreen(
@@ -239,6 +269,9 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       ),
     );
     _openId = null;
+    if (Platform.isIOS) {
+      unawaited(ChatSocket.device.invokeMethod('setActiveConversation', null));
+    }
     if (mounted) _load();
   }
 
