@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-Spring%20Boot%203.5-6DB33F.svg)](server-chat-module)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-lightgrey.svg)](LICENSE)
 
-[核心亮点](#-核心亮点) · [界面预览](#-界面预览) · [架构一览](#-架构一览) · [版本演进](#-版本演进) · [快速开始](#-快速开始) · [部署与安全](#-部署与安全)
+[核心亮点](#-核心亮点) · [界面预览](#-界面预览) · [架构一览](#-架构一览) · [版本演进](#-版本演进) · [开发文档](docs/DEVELOPMENT.md) · [快速开始](#-快速开始) · [部署与安全](#-部署与安全)
 
 </div>
 
