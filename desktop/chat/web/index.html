@@ -20,6 +20,10 @@
   <symbol id="groupIcon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.6"/><path d="M2 20c0-7.5 14-7.5 14 0M16 5a3.4 3.4 0 0 1 0 6.5m1 3c3 .4 5 2 5 5"/></symbol>
   <symbol id="fileIcon" viewBox="0 0 24 24"><path d="M14 2H6q-2 0-2 2v16q0 2 2 2h12q2 0 2-2V8zM14 2v6h6M8 12h8m-8 4h5"/></symbol>
   <symbol id="eyeIcon" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="contactsIcon" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.6"/><path d="M3 20c0-5 3.1-7.5 7-7.5s7 2.5 7 7.5"/><path d="M17 6h4m-4 4h4m-3 4h3"/></symbol>
+  <symbol id="chatIcon" viewBox="0 0 24 24"><path d="M4 18.5 3 21l3.6-1A9.5 9.5 0 1 0 4 18.5Z"/></symbol>
+  <symbol id="cameraIcon" viewBox="0 0 24 24"><path d="M4 8h3l1.8-2.5h6.4L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13.5" r="3.5"/></symbol>
+  <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
 </svg>
 <main id="welcome">
 <section class="identity">
@@ -38,17 +42,25 @@
 <label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空使用系统代理"></label>
 <button id="applyProxy" type="button">应用代理并重新加载</button></details>
 </form>
-<small>Windows · v0.3.4</small>
+<small>Windows · v0.4.0</small>
 </main>
 <main id="app" hidden>
 <aside>
-<header><h1 class="grow">消息</h1>
+<header><h1 class="grow" id="sideTitle">消息</h1>
 <button id="add" class="icon" title="新建会话" aria-label="新建会话"><svg><use href="#composeIcon"/></svg></button></header>
+<div class="segTabs" role="tablist" aria-label="主导航">
+  <button id="tabRooms" type="button" role="tab" aria-selected="true" class="active"><svg aria-hidden="true"><use href="#chatIcon"/></svg><span>消息</span></button>
+  <button id="tabContacts" type="button" role="tab" aria-selected="false"><svg aria-hidden="true"><use href="#contactsIcon"/></svg><span>通讯录</span></button>
+</div>
 <div class="search"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
 <input type="search" id="search" placeholder="搜索会话、成员或消息" aria-label="搜索会话、成员或最近消息"></div>
 <div id="rooms" aria-label="会话列表"></div>
-<div class="profile"><img class="smallLogo" src="logo.png" alt="WenHeChat"><div class="grow"><strong id="me"></strong><small id="status" role="status">连接中</small></div>
-<button id="settingsBtn" class="icon" title="个人与系统设置" aria-label="个人与系统设置"><svg><use href="#settingsIcon"/></svg></button></div>
+<div id="directory" aria-label="联系人列表" hidden></div>
+<div class="profile" id="profileBar" role="button" tabindex="0" title="查看和编辑个人资料">
+  <div id="myAvatar"></div>
+  <div class="grow"><strong id="me"></strong><small id="status" role="status">连接中</small></div>
+  <button id="settingsBtn" class="icon" title="个人与系统设置" aria-label="个人与系统设置"><svg><use href="#settingsIcon"/></svg></button>
+</div>
 </aside>
 <section class="empty" id="empty">
 <svg viewBox="0 0 116 94" aria-hidden="true">
@@ -85,8 +97,30 @@
 <small id="picked"></small><input id="group" maxlength="80" placeholder="群聊名称（选中多人时必填）" aria-label="群聊名称">
 <button id="create" class="primary full">开始聊天</button></dialog>
 <dialog id="settings"><header><h2 class="grow">个人与系统设置</h2><button data-close>关闭</button></header>
+<div class="meRow">
+  <button id="avatarPickBtn" type="button" class="avatarPick" title="更换头像" aria-label="更换头像">
+    <div id="mePreview"></div>
+    <span class="camBadge" aria-hidden="true"><svg><use href="#cameraIcon"/></svg></span>
+  </button>
+  <input hidden type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/gif">
+  <div class="grow">
+    <div class="idLine"><span id="meChatId" class="mono"></span><button id="copyMyId" type="button" class="chipBtn" title="复制聊天号"><svg aria-hidden="true"><use href="#copyIcon"/></svg>复制</button></div>
+    <small id="meAccount"></small>
+    <button id="changeAvatar" type="button" class="chipBtn" style="margin-top:6px">更换头像</button>
+  </div>
+</div>
 <label>网站昵称<input id="nickname" minlength="2" maxlength="20"></label>
 <small>修改后会同步到网站。历史消息保留原昵称。</small>
+<label>个性签名<input id="bio" maxlength="120" placeholder="写一句介绍自己"></label>
+<div class="row twoCol">
+  <label class="grow">性别<select id="gender">
+    <option value="">保密</option>
+    <option value="male">男</option>
+    <option value="female">女</option>
+    <option value="other">其他</option>
+  </select></label>
+  <label class="grow">地区<input id="region" maxlength="40" placeholder="例如：上海"></label>
+</div>
 <label><input type="checkbox" id="alerts"> 新消息桌面通知（程序运行时）</label>
 <p id="address"></p>
 <small>退出后可切换服务器和 HTTP 代理。媒体使用独立的 WebRTC 连接。</small>
@@ -106,6 +140,24 @@
 <p id="policy"></p><div class="row"><input id="grantAccount" placeholder="网站手机号或邮箱"><button id="grant">授权</button></div>
 <div id="whitelist"></div></div>
 </details></dialog>
+<dialog id="profileCard"><header><h2 class="grow">个人资料</h2><button data-close>关闭</button></header>
+  <div class="cardHero">
+    <button id="cardAvatarBtn" type="button" class="cardAvatarBtn" title="查看大图"></button>
+    <div class="cardTitleRow"><strong id="cardName"></strong><span id="cardGender" class="genderChip" hidden></span></div>
+    <div class="idLine"><span id="cardChatId" class="mono"></span><button id="copyCardId" type="button" class="chipBtn"><svg aria-hidden="true"><use href="#copyIcon"/></svg>复制</button></div>
+  </div>
+  <div class="infoGroup">
+    <div class="infoRow"><span>个性签名</span><span id="cardBio"></span></div>
+    <div class="infoRow"><span>地区</span><span id="cardRegion"></span></div>
+    <div class="infoRow"><span>最近活跃</span><span id="cardActive"></span></div>
+    <div class="infoRow"><span>加入时间</span><span id="cardJoined"></span></div>
+  </div>
+  <div class="row cardActions" id="cardActions">
+    <button id="cardMsg" type="button" class="primary grow">发消息</button>
+    <button id="cardAudio" type="button" class="icon" title="语音通话" aria-label="语音通话"><svg><use href="#audioIcon"/></svg></button>
+    <button id="cardVideo" type="button" class="icon" title="视频通话" aria-label="视频通话"><svg><use href="#videoIcon"/></svg></button>
+  </div>
+</dialog>
 <dialog id="viewer"><button data-close>关闭图片</button><img id="image" alt="图片预览"></dialog>
 <dialog id="call"><iframe title="通话窗口" allow="camera; microphone; autoplay"></iframe></dialog>
 <dialog id="updateDialog"><header><h2 class="grow" id="updateTitle">发现新版本</h2><button id="updateClose" data-close>稍后提醒</button></header>

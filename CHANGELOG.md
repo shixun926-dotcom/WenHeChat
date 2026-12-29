@@ -4,6 +4,32 @@
 
 ---
 
+## v0.4.0 · 2026-12-29 — 微信式通讯录、资料系统、灰白图标 & 图片内联反代修复
+
+完整说明、校验值与 Nginx 反代配置见 [docs/chat-0.4.0.md](docs/chat-0.4.0.md)。
+
+- **版本号**：统一升至 **`0.4.0`**（Android `0.4.0+9` / Windows `0.4.0.0`），同步升级线上后端与数据库可空字段。
+- **图片与头像彻底修复**：
+  - 定位双端裂图根因：阿里云 OSS 默认域名强制返回 `Content-Disposition: attachment` / `x-oss-force-download: true`，且本地代理访问 OSS 默认域名发生 TLS 握手失败。
+  - Nginx 新增受限 `/oss-img/avatar/` 与 `/oss-img/chat/` 内联反代（剥离强制下载头，改为 `inline` + `nosniff` + 长期缓存）；后端统一改写 OSS 地址，列表/气泡使用 256px 缩略图（`721 KB` → **`10.9 KB`**，缩小约 66 倍），历史消息动态刷新最新头像。
+  - Windows `renderRooms()` 原位复用 DOM 节点避免刷新闪烁并支持预加载；Flutter `AppAvatar` 补齐 `cacheWidth` / `cacheHeight`、`gaplessPlayback` 与 `precacheAll()`；双端上传头像自动压缩至 512px。
+- **通讯录与个人资料**：
+  - 后端 `game_user` 新增可空列 `bio`、`gender`、`region`；新增 `GET /api/chat/profile`、`GET /api/chat/profile/{pid}`，扩展 `POST /api/chat/profile` 与 `GET /api/chat/contacts`（上限 200，附带头像/签名/性别/地区/最近活跃）。对外仅暴露 `WH-XXXX` 聊天号。
+  - Windows 侧边栏新增 `消息 | 通讯录` 毛玻璃分段栏、好友 `个人资料` 弹窗、底栏本人真实头像及设置页资料/头像编辑。
+  - Flutter 主界面升级为浮动毛玻璃三栏导航（`消息 / 通讯录 / 我`），新增 `FriendProfileScreen` 与 `ProfileEditScreen`。
+- **灰白朴素功能性图标**：顶栏、设置入口、文件气泡、回到最新及登录页服务器折叠按钮统一改为克制的灰白/银灰单色，仅保留主按钮与未读角标为苹果蓝。
+- **验证**：后端 `mvn package` 测试通过并部署；`/oss-img/` 在直连与 `127.0.0.1:7890` 代理及 Edge headless 实机渲染下均验证通过；Flutter `flutter test` **14 通过 / 1 可选跳过**、`flutter analyze` 0 error / 0 warning。
+
+---
+
+## v0.3.5 · 2026-12-29 — Apple HIG / Liquid Glass 旗舰视觉升级
+
+- 参考 `dickwu/apple-design-skill` 重绘 Windows 桌面端（`chat.css`）、共享 WebRTC 通话界面（`call.css`）及 Flutter 全套页面：双层毛玻璃材质、镜面顶边高光、同心圆角、弹性按压反馈、Windows 自动深色模式及减弱动态/降低透明度/高对比度回退。
+- 修复 Windows 浅色 `#send` 权重冲突、WebRTC 内联 SVG 尺寸、接听按钮对比度（`#1b8a3f` → `#167c36` `5.29:1` AA）、Flutter 窄屏登录页溢出并补齐聊天底栏 `Tooltip` / `Semantics`。
+- 发布为 `0.3.5 (build 8)` 供 `0.3.4 (build 7)` 客户端在线升级体验。
+
+---
+
 ## v0.3.4 · 2026-12-29 — Windows 与 Android 界面更新
 
 - 会话列表提供常驻搜索、渐变头像和蓝色未读标记。对话使用蓝灰气泡，群聊中的连续消息共用头像和昵称。

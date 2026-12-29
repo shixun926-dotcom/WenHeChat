@@ -136,6 +136,7 @@ class ApiClient {
       pid: user['pid'] as String? ?? '',
       name: user['nickname'] as String? ?? '',
       baseUrl: baseUrl,
+      avatarUrl: user['avatarUrl'] as String? ?? '',
     );
     await store.saveLastAccount(account);
   }
@@ -294,9 +295,68 @@ class ApiClient {
     return UpdateInfo.fromJson(data);
   }
 
+  Future<UserProfile> myProfile() async {
+    final data = await _request('GET', '/api/chat/profile');
+    final profile = UserProfile.fromJson(data);
+    await store.saveProfileMeta(
+      name: profile.name,
+      avatarUrl: profile.avatarUrl ?? '',
+      bio: profile.bio ?? '',
+      gender: profile.gender ?? '',
+      region: profile.region ?? '',
+    );
+    return profile;
+  }
+
+  Future<UserProfile> userProfile(String pid) async {
+    final data =
+        await _request('GET', '/api/chat/profile/${Uri.encodeComponent(pid)}');
+    return UserProfile.fromJson(data);
+  }
+
+  Future<UserProfile> updateProfile({
+    String? nickname,
+    String? bio,
+    String? gender,
+    String? region,
+  }) async {
+    final body = <String, dynamic>{};
+    if (nickname != null) body['nickname'] = nickname;
+    if (bio != null) body['bio'] = bio;
+    if (gender != null) body['gender'] = gender;
+    if (region != null) body['region'] = region;
+    final data = await _request('POST', '/api/chat/profile', body: body);
+    final profile = UserProfile.fromJson(data);
+    await store.saveProfileMeta(
+      name: profile.name,
+      avatarUrl: profile.avatarUrl ?? '',
+      bio: profile.bio ?? '',
+      gender: profile.gender ?? '',
+      region: profile.region ?? '',
+    );
+    return profile;
+  }
+
+  Future<String> uploadAvatar(String filePath) async {
+    try {
+      final request = http.MultipartRequest('POST', _uri('/api/auth/avatar'))
+        ..headers['Authorization'] = store.token
+        ..files.add(await http.MultipartFile.fromPath('file', filePath));
+      final data = _decode(await _send(request, 40));
+      final url = data['avatarUrl'] as String? ?? '';
+      if (url.isNotEmpty) await store.setAvatar(url);
+      return url;
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('头像上传超时，请稍后重试');
+    } catch (_) {
+      throw ApiException('头像上传失败，请检查网络');
+    }
+  }
+
   Future<void> setName(String nickname) async {
-    await _request('POST', '/api/chat/profile', body: {'nickname': nickname});
-    await store.setName(nickname);
+    await updateProfile(nickname: nickname);
   }
 
   Future<bool> restricted() async {

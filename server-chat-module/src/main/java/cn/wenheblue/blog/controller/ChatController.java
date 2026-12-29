@@ -56,11 +56,25 @@ public class ChatController {
         return ApiResponse.ok(Map.of("enabled", chat.isWhitelisted(user.pid()), "restricted", chat.restricted()));
     }
 
+    @GetMapping("/profile")
+    public ApiResponse<ChatViews.UserProfileView> myProfile(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return ApiResponse.ok(chat.getProfile(auth.requireUser(SiteAuthService.parseToken(authorization)), null));
+    }
+
+    @GetMapping("/profile/{pid}")
+    public ApiResponse<ChatViews.UserProfileView> userProfile(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String pid) {
+        return ApiResponse.ok(chat.getProfile(auth.requireUser(SiteAuthService.parseToken(authorization)), pid));
+    }
+
     @PostMapping("/profile")
-    public ApiResponse<Void> profile(@RequestHeader(value = "Authorization", required = false) String authorization,
-                                     @Valid @RequestBody ChatViews.ProfileRequest request) {
-        chat.updateNickname(auth.requireUser(SiteAuthService.parseToken(authorization)), request.nickname());
-        return ApiResponse.ok(null);
+    public ApiResponse<ChatViews.UserProfileView> profile(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ChatViews.ProfileRequest request) {
+        return ApiResponse.ok(chat.updateProfile(
+                auth.requireUser(SiteAuthService.parseToken(authorization)), request));
     }
 
     /** 注册/更新 iOS APNs 或 PushKit VoIP 设备令牌。 */

@@ -13,7 +13,9 @@ import '../utils/format.dart';
 import '../utils/ui.dart';
 import '../widgets/app_avatar.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/message_bubble.dart';
+import 'friend_profile_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final ApiClient api;
@@ -462,121 +464,200 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final rows = _buildRows();
     final online = _status == 'connected';
     final conversation = widget.conversation;
+    final topPad = MediaQuery.paddingOf(context).top;
 
     return Scaffold(
-      backgroundColor: AppColors.card,
-      appBar: AppBar(
-        centerTitle: false,
-        leadingWidth: 44,
-        toolbarHeight: 62,
-        leading: IconButton(
-          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 21),
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(1),
-          child: Divider(),
-        ),
-        actions: [
-          if (conversation.type == 'single') ...[
-            IconButton(
-              tooltip: '语音通话',
-              onPressed: online ? () => _call(false) : null,
-              icon: const Icon(Icons.call_outlined, size: 23),
-            ),
-            IconButton(
-              tooltip: '视频通话',
-              onPressed: online ? () => _call(true) : null,
-              icon: const Icon(Icons.videocam_outlined, size: 26),
-            ),
-            const SizedBox(width: 6),
-          ],
-        ],
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            AppAvatar(
-              name: conversation.displayName,
-              imageUrl: conversation.avatarUrl,
-              size: 38,
-              isGroup: conversation.type == 'group',
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    conversation.displayName.isEmpty
-                        ? '会话'
-                        : conversation.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                  if (conversation.type == 'group')
-                    Text('${conversation.members.length} 位成员',
-                        style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w400,
-                            color: AppColors.slate500)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: SafeArea(
-          top: false,
-          bottom: false,
-          child: Column(
-            children: [
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: online
-                    ? const SizedBox(
-                        key: ValueKey('online'), width: double.infinity)
-                    : _buildOfflineBanner(),
-              ),
-              Expanded(
-                child: Stack(
+      backgroundColor: AppColors.bg,
+      extendBodyBehindAppBar: true,
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(62),
+        child: LiquidGlass(
+          blur: 28,
+          showBottomSeparator: true,
+          child: SafeArea(
+            bottom: false,
+            child: SizedBox(
+              height: 62,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
                   children: [
-                    _loading
-                        ? const Center(
-                            child: SizedBox(
-                              width: 24,
-                              height: 24,
-                              child:
-                                  CircularProgressIndicator(strokeWidth: 2.4),
+                    GlassIconButton(
+                      tooltip: MaterialLocalizations.of(context)
+                          .backButtonTooltip,
+                      icon: Icons.arrow_back_ios_new_rounded,
+                      size: 38,
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: SpringTap(
+                        onTap: conversation.type == 'single'
+                            ? () {
+                                final peer = conversation.members
+                                    .where((m) => m.pid != _myPid)
+                                    .firstOrNull;
+                                if (peer == null) return;
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => FriendProfileScreen(
+                                      api: widget.api,
+                                      socket: widget.socket,
+                                      pid: peer.pid,
+                                      initialName: peer.name,
+                                      initialAvatarUrl: peer.avatarUrl,
+                                      fromChat: true,
+                                    ),
+                                  ),
+                                );
+                              }
+                            : null,
+                        pressedScale: 0.98,
+                        child: Row(
+                          children: [
+                            AppAvatar(
+                              name: conversation.displayName,
+                              imageUrl: conversation.avatarUrl,
+                              size: 36,
+                              isGroup: conversation.type == 'group',
                             ),
-                          )
-                        : _messages.isEmpty
-                            ? const Center(
-                                child: SingleChildScrollView(
-                                    child: AppEmptyState(
-                                icon: Icons.chat_bubble_outline,
-                                title: '还没有消息',
-                                description: '发一条消息，开始这段对话吧。',
-                              )))
-                            : NotificationListener<ScrollMetricsNotification>(
-                                onNotification: _onLayoutChange,
-                                child: _buildMessageList(rows),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    conversation.displayName.isEmpty
+                                        ? '会话'
+                                        : conversation.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 16.5,
+                                      letterSpacing: -0.25,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.ink,
+                                    ),
+                                  ),
+                                  if (conversation.type == 'group')
+                                    Text(
+                                      '${conversation.members.length} 位成员',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.slate500,
+                                      ),
+                                    ),
+                                ],
                               ),
-                    if (!_loading && !_atBottom)
-                      Positioned(
-                        right: 14,
-                        bottom: 12,
-                        child: _buildJumpToBottom(),
+                            ),
+                          ],
+                        ),
                       ),
+                    ),
+                    if (conversation.type == 'single') ...[
+                      GlassIconButton(
+                        tooltip: '语音通话',
+                        icon: Icons.call_outlined,
+                        size: 38,
+                        onPressed: online ? () => _call(false) : null,
+                      ),
+                      GlassIconButton(
+                        tooltip: '视频通话',
+                        icon: Icons.videocam_outlined,
+                        size: 38,
+                        onPressed: online ? () => _call(true) : null,
+                      ),
+                    ],
                   ],
                 ),
               ),
-              _buildInputBar(),
-            ],
-          )),
+            ),
+          ),
+        ),
+      ),
+      body: Stack(
+        children: [
+          Positioned(
+            top: -80,
+            left: -60,
+            child: IgnorePointer(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [Color(0x1E007AFF), Color(0x00007AFF)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 40,
+            right: -80,
+            child: IgnorePointer(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [Color(0x1A5E5CE6), Color(0x005E5CE6)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // Messages scroll cleanly underneath BOTH top glass header AND floating bottom composer dock
+          Positioned.fill(
+            child: _loading
+                ? const Center(
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    ),
+                  )
+                : _messages.isEmpty
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.only(
+                              top: topPad + 66, bottom: 100),
+                          child: const AppEmptyState(
+                            icon: Icons.chat_bubble_outline_rounded,
+                            title: '还没有消息',
+                            description: '发一条消息，开始这段对话吧。',
+                          ),
+                        ),
+                      )
+                    : NotificationListener<ScrollMetricsNotification>(
+                        onNotification: _onLayoutChange,
+                        child: _buildMessageList(rows, topPad),
+                      ),
+          ),
+          if (!online)
+            Positioned(
+              top: topPad + 62,
+              left: 0,
+              right: 0,
+              child: _buildOfflineBanner(),
+            ),
+          if (!_loading && !_atBottom)
+            Positioned(
+              right: 16,
+              bottom: MediaQuery.paddingOf(context).bottom + 84,
+              child: _buildJumpToBottom(),
+            ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: _buildInputBar(),
+          ),
+        ],
+      ),
     );
   }
 
@@ -631,12 +712,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return false;
   }
 
-  Widget _buildMessageList(List<_Row> rows) {
+  Widget _buildMessageList(List<_Row> rows, double topPad) {
     final showHistoryHeader = _hasMore || _loadingMore;
     final offset = showHistoryHeader ? 1 : 0;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 94;
     return ListView.builder(
       controller: _scroll,
-      padding: const EdgeInsets.only(top: 4, bottom: 12),
+      padding: EdgeInsets.only(top: topPad + 72, bottom: bottomPad),
       itemCount: rows.length + offset,
       itemBuilder: (context, index) {
         if (showHistoryHeader && index == 0) return _buildHistoryHeader();
@@ -652,6 +734,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           showTime: r.showTime,
           tail: r.tail,
           onDownload: () => _file(r.message),
+          onAvatarTap: r.mine
+              ? null
+              : () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => FriendProfileScreen(
+                        api: widget.api,
+                        socket: widget.socket,
+                        pid: r.message.senderPid,
+                        initialName: r.message.senderName,
+                        initialAvatarUrl: r.message.senderAvatar,
+                        fromChat: false,
+                      ),
+                    ),
+                  ),
           onRetry: r.message.state == MessageState.failed
               ? () => _retry(r.message)
               : null,
@@ -698,17 +794,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildJumpToBottom() {
-    return Material(
-      color: AppColors.card,
-      shape: const CircleBorder(side: BorderSide(color: AppColors.line)),
-      elevation: 4,
-      shadowColor: AppColors.shadowColor3,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () {
-          _scrollToBottom();
-          if (_pendingNew > 0) setState(() => _pendingNew = 0);
-        },
+    return SpringTap(
+      onTap: () {
+        _scrollToBottom();
+        if (_pendingNew > 0) setState(() => _pendingNew = 0);
+      },
+      pressedScale: 0.90,
+      haptic: true,
+      child: LiquidGlass(
+        borderRadius: BorderRadius.circular(22),
+        blur: 22,
+        tint: AppColors.glassBgStrong,
+        boxShadow: AppColors.dockShadow,
         child: SizedBox(
           width: 42,
           height: 42,
@@ -717,8 +814,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             children: [
               const Icon(
                 Icons.arrow_downward_rounded,
-                color: AppColors.primary,
-                size: 24,
+                color: AppColors.iconMuted,
+                size: 22,
               ),
               if (_pendingNew > 0)
                 Positioned(
@@ -731,7 +828,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       vertical: 1,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.primary,
+                      color: AppColors.accentFill,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
@@ -756,91 +853,171 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget _buildInputBar() {
     return SafeArea(
       top: false,
-      left: false,
-      right: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 12, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            IconButton(
-              tooltip: '发送文件（最大 20 MB）',
-              onPressed: _uploading ? null : () => _file(),
-              icon: const Icon(Icons.attach_file_rounded),
-              color: AppColors.slate600,
-            ),
-            IconButton(
-              onPressed: _uploading ? null : _sendImage,
-              tooltip: '发送图片',
-              color: AppColors.slate600,
-              icon: _uploading
-                  ? const SizedBox(
-                      width: 19,
-                      height: 19,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.image_outlined, size: 25),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: const Color(0xFFD6D8DF)),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _input,
-                        minLines: 1,
-                        maxLines:
-                            MediaQuery.sizeOf(context).height < 500 ? 2 : 5,
-                        textInputAction: TextInputAction.send,
-                        style: const TextStyle(fontSize: 16, height: 1.4),
-                        decoration: const InputDecoration(
-                          hintText: '输入消息',
-                          isDense: true,
-                          filled: false,
-                          contentPadding: EdgeInsets.fromLTRB(16, 13, 0, 13),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                        ),
-                        onSubmitted: (_) => _sendText(),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        child: LiquidGlass(
+          borderRadius: BorderRadius.circular(30),
+          blur: 30,
+          tint: const Color(0xC2FFFFFF),
+          boxShadow: AppColors.dockShadow,
+          padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Tooltip(
+                message: '发送文件（最大 20 MB）',
+                child: Semantics(
+                  button: true,
+                  label: '发送文件（最大 20 MB）',
+                  enabled: !_uploading,
+                  child: SpringTap(
+                    onTap: _uploading ? null : () => _file(),
+                    pressedScale: 0.90,
+                    haptic: true,
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: const BoxDecoration(
+                        color: AppColors.fill2,
+                        shape: BoxShape.circle,
                       ),
+                      child: const Icon(Icons.attach_file_rounded,
+                          size: 20, color: AppColors.ink2),
                     ),
-                    ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _input,
-                      builder: (context, value, _) {
-                        final canSend = value.text.trim().isNotEmpty;
-                        return IconButton(
-                          tooltip: '发送',
-                          onPressed: canSend ? _sendText : null,
-                          padding: const EdgeInsets.all(6),
-                          icon: AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color:
-                                  canSend ? AppColors.primary : AppColors.fill,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(Icons.arrow_upward_rounded,
-                                size: 24,
-                                color: canSend
-                                    ? Colors.white
-                                    : AppColors.slate500),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              Tooltip(
+                message: '发送图片',
+                child: Semantics(
+                  button: true,
+                  label: '发送图片',
+                  enabled: !_uploading,
+                  child: SpringTap(
+                    onTap: _uploading ? null : _sendImage,
+                    pressedScale: 0.90,
+                    haptic: true,
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: const BoxDecoration(
+                        color: AppColors.fill2,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: _uploading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.image_outlined,
+                              size: 21, color: AppColors.ink2),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.card,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.line2, width: 0.6),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _input,
+                          minLines: 1,
+                          maxLines:
+                              MediaQuery.sizeOf(context).height < 500 ? 2 : 5,
+                          textInputAction: TextInputAction.send,
+                          style: const TextStyle(fontSize: 15.5, height: 1.4),
+                          decoration: const InputDecoration(
+                            hintText: '输入消息',
+                            isDense: true,
+                            filled: false,
+                            contentPadding:
+                                EdgeInsets.fromLTRB(14, 11, 4, 11),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                          ),
+                          onSubmitted: (_) => _sendText(),
+                        ),
+                      ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _input,
+                        builder: (context, value, _) {
+                          final canSend = value.text.trim().isNotEmpty;
+                          return Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Tooltip(
+                              message: '发送',
+                              child: Semantics(
+                                button: true,
+                                label: '发送',
+                                enabled: canSend,
+                                child: SpringTap(
+                                  onTap: canSend ? _sendText : null,
+                                  pressedScale: 0.86,
+                                  haptic: true,
+                                  child: AnimatedScale(
+                                    scale: canSend ? 1.0 : 0.90,
+                                    duration: const Duration(milliseconds: 220),
+                                    curve: Curves.easeOutBack,
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 180),
+                                      width: 34,
+                                      height: 34,
+                                      decoration: BoxDecoration(
+                                        gradient: canSend
+                                            ? const LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  AppColors.accent,
+                                                  AppColors.accentFill,
+                                                ],
+                                              )
+                                            : null,
+                                        color: canSend ? null : AppColors.fill,
+                                        shape: BoxShape.circle,
+                                        boxShadow: canSend
+                                            ? const [
+                                                BoxShadow(
+                                                  color: Color(0x400071EC),
+                                                  blurRadius: 10,
+                                                  offset: Offset(0, 3),
+                                                ),
+                                              ]
+                                            : null,
+                                      ),
+                                      child: Icon(
+                                        Icons.arrow_upward_rounded,
+                                        size: 20,
+                                        color: canSend
+                                            ? Colors.white
+                                            : AppColors.slate400,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

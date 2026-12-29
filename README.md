@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.3.4-0f172a.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.4.0-0071ec.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
@@ -131,6 +131,8 @@ flowchart LR
 
 | 版本 | 发布时间 | 定位 | 关键更新 |
 |---|---|---|---|
+| **v0.4.0** | `2026-12-29` | 通讯录、资料系统与图片修复 | 新增 `/oss-img/` 同源内联反代彻底修复 OSS 强制下载/代理裂图，头像缩略图缩小 66 倍；上线微信式通讯录（Windows 分段栏 / Flutter 三栏导航）、好友资料页、512px 压缩头像与签名/性别/地区编辑；功能性图标改灰白单色。[更新说明](docs/chat-0.4.0.md) |
+| **v0.3.5** | `2026-12-29` | Liquid Glass 旗舰视觉 | 参考 `dickwu/apple-design-skill` 完成 Windows、共享通话界面与 Flutter 全端 Apple HIG / Liquid Glass 重绘、自动深色模式、弹性动效与无障碍回退；修复对比度、窄屏溢出与无障碍语义。 |
 | **v0.3.4** | `2026-12-29` | Windows 与 Android 界面更新 | 统一蓝灰气泡、渐变头像和常驻搜索，改进输入区、小屏建群与通话按钮。[更新说明](docs/chat-0.3.4.md) |
 | **v0.3.3** | `2026-12-28` | Slate UI 全端升级 | 参照 Slate 单色系设计规范（v1.0）全面重绘 Windows 桌面端、共享 WebRTC 通话界面（`call.css`）与 Flutter 设置/主题细节；12 组核心配色全部 WCAG AA/AAA 达标；同步刷新登录预览图并通过线上 `/api/chat/admin/release` 完成首次应用内更新发版（Android `versionCode=6`）。 |
 | **v0.3.2** | `2026-12-28` | 音视频适配 & 应用内更新 | 共享 WebRTC 媒体层升级（回声消除/降噪/自动增益、摄像头切换、降级语音、扬声器路由与断线宽限）；Windows 设备自检面板与 **6 档 DIB + 256px PNG 混合猫咪 ICO**；Android `AudioManager` 路由与 `FileProvider` 安装器；iOS `CallViewController`（`WKURLSchemeHandler` + CallKit 双向静音）；服务端与全端内置**应用内版本更新推送、SHA-256 校验与下载安装**（Android `versionCode=5`）。 |
@@ -139,7 +141,7 @@ flowchart LR
 | **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
 | **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
 
-> **向后兼容性**：`v0.3.4` / `v0.3.3` / `v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。`v0.3.2+` 客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
+> **向后兼容性**：`v0.4.0` / `v0.3.5` / `v0.3.4` / `v0.3.3` / `v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。`v0.3.2+` 客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
 
 ---
 

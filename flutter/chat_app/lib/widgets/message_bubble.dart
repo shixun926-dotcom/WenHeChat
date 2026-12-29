@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../utils/format.dart';
 import '../utils/ui.dart';
 import 'app_avatar.dart';
+import 'liquid_glass.dart';
 
 /// 单条消息气泡。
 ///
@@ -23,6 +24,7 @@ class MessageBubble extends StatelessWidget {
   final bool tail;
   final VoidCallback? onRetry;
   final VoidCallback? onDownload;
+  final VoidCallback? onAvatarTap;
 
   const MessageBubble({
     super.key,
@@ -35,6 +37,7 @@ class MessageBubble extends StatelessWidget {
     this.tail = true,
     this.onRetry,
     this.onDownload,
+    this.onAvatarTap,
   });
 
   String get _imageTag =>
@@ -67,7 +70,7 @@ class MessageBubble extends StatelessWidget {
     final isImage = message.kind == 'image';
     final failed = message.state == MessageState.failed;
     final foreground = mine ? AppColors.onPrimary : AppColors.ink;
-    final iconColor = mine ? AppColors.onPrimary : AppColors.primary;
+    final iconColor = mine ? AppColors.onPrimary : AppColors.iconMuted;
     final radius = BorderRadius.only(
       topLeft: const Radius.circular(20),
       topRight: const Radius.circular(20),
@@ -115,12 +118,38 @@ class MessageBubble extends StatelessWidget {
       ),
       padding: isImage
           ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+          : const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
       decoration: BoxDecoration(
         color: isImage
             ? Colors.transparent
-            : (mine ? AppColors.primary : AppColors.fill),
+            : (mine ? null : AppColors.card),
+        gradient: !isImage && mine
+            ? const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [AppColors.accent, AppColors.accentFill],
+              )
+            : null,
         borderRadius: radius,
+        border: isImage
+            ? null
+            : Border.all(
+                color: mine
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : AppColors.line2,
+                width: 0.6,
+              ),
+        boxShadow: isImage
+            ? AppColors.softShadow
+            : (mine
+                ? const [
+                    BoxShadow(
+                      color: Color(0x300071EC),
+                      blurRadius: 12,
+                      offset: Offset(0, 3),
+                    ),
+                  ]
+                : AppColors.softShadow),
       ),
       child: content,
     );
@@ -142,10 +171,15 @@ class MessageBubble extends StatelessWidget {
               width: 32,
               height: 32,
               child: showAvatar
-                  ? AppAvatar(
-                      name: message.senderName,
-                      imageUrl: message.senderAvatar,
-                      size: 32,
+                  ? SpringTap(
+                      onTap: onAvatarTap,
+                      pressedScale: 0.90,
+                      haptic: true,
+                      child: AppAvatar(
+                        name: message.senderName,
+                        imageUrl: message.senderAvatar,
+                        size: 32,
+                      ),
                     )
                   : null,
             ),
@@ -168,8 +202,7 @@ class MessageBubble extends StatelessWidget {
                       ),
                     ),
                   ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                SpringTap(
                   onTap: failed
                       ? onRetry
                       : (isImage
@@ -183,6 +216,8 @@ class MessageBubble extends StatelessWidget {
                           _copyText(context);
                         }
                       : null,
+                  pressedScale: 0.96,
+                  pressedOpacity: 0.92,
                   child: AnimatedOpacity(
                     duration: const Duration(milliseconds: 180),
                     opacity: message.state == MessageState.sending ? 0.72 : 1.0,

@@ -11,7 +11,28 @@ public final class ChatViews {
 
     private ChatViews() { }
 
-    public record ProfileRequest(@NotBlank @Size(min = 2, max = 20) String nickname) { }
+    public record ProfileRequest(
+            @Size(max = 20, message = "昵称不能超过 20 字") String nickname,
+            @Size(max = 120, message = "个性签名不能超过 120 字") String bio,
+            @Size(max = 16, message = "性别值无效") String gender,
+            @Size(max = 40, message = "地区不能超过 40 字") String region) {
+        public ProfileRequest(String nickname) {
+            this(nickname, null, null, null);
+        }
+    }
+
+    public record UserProfileView(
+            String pid,
+            String name,
+            String avatarUrl,
+            String bio,
+            String gender,
+            String region,
+            LocalDateTime createdAt,
+            LocalDateTime lastSeenAt,
+            String chatId,
+            String accountHint,
+            boolean self) { }
 
     public record Ticket(String ticket, int expiresInSeconds) { }
 
@@ -42,7 +63,19 @@ public final class ChatViews {
 
     public record MessagePage(List<MessageView> messages, boolean hasMore) { }
 
-    public record WhitelistView(String pid, String name, LocalDateTime createdAt) { }
+    public record WhitelistView(
+            String pid,
+            String name,
+            String avatarUrl,
+            String bio,
+            String gender,
+            String region,
+            LocalDateTime createdAt,
+            LocalDateTime lastSeenAt) {
+        public WhitelistView(String pid, String name, LocalDateTime createdAt) {
+            this(pid, name, null, null, null, null, createdAt, null);
+        }
+    }
 
     public record CreateConversationRequest(
             @NotBlank(message = "会话类型不能为空") String type,

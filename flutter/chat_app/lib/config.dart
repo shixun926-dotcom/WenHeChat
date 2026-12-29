@@ -1,5 +1,5 @@
 class AppConfig {
   static const String defaultBaseUrl = 'https://wenheblue.cn';
-  static const String version = '0.3.4';
-  static const int buildNumber = 7;
+  static const String version = '0.4.0';
+  static const int buildNumber = 9;
 }

@@ -1,15 +1,98 @@
 class Contact {
   final String pid;
   final String name;
+  final String? avatarUrl;
+  final String? bio;
+  final String? gender;
+  final String? region;
   final DateTime? createdAt;
+  final DateTime? lastSeenAt;
 
-  Contact({required this.pid, required this.name, this.createdAt});
+  Contact({
+    required this.pid,
+    required this.name,
+    this.avatarUrl,
+    this.bio,
+    this.gender,
+    this.region,
+    this.createdAt,
+    this.lastSeenAt,
+  });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
     return Contact(
       pid: json['pid'] as String? ?? '',
       name: json['name'] as String? ?? '',
+      avatarUrl: json['avatarUrl'] as String?,
+      bio: json['bio'] as String?,
+      gender: json['gender'] as String?,
+      region: json['region'] as String?,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+      lastSeenAt: DateTime.tryParse(json['lastSeenAt'] as String? ?? ''),
+    );
+  }
+}
+
+class UserProfile {
+  final String pid;
+  final String name;
+  final String? avatarUrl;
+  final String? bio;
+  final String? gender;
+  final String? region;
+  final DateTime? createdAt;
+  final DateTime? lastSeenAt;
+  final String chatId;
+  final String? accountHint;
+  final bool self;
+
+  UserProfile({
+    required this.pid,
+    required this.name,
+    this.avatarUrl,
+    this.bio,
+    this.gender,
+    this.region,
+    this.createdAt,
+    this.lastSeenAt,
+    this.chatId = '',
+    this.accountHint,
+    this.self = false,
+  });
+
+  String get displayChatId {
+    if (chatId.isNotEmpty) return chatId;
+    final clean = pid.replaceAll('-', '').toUpperCase();
+    if (clean.isEmpty) return '';
+    return 'WH-${clean.length > 8 ? clean.substring(0, 8) : clean}';
+  }
+
+  String get genderLabel {
+    switch (gender) {
+      case 'male':
+        return '男';
+      case 'female':
+        return '女';
+      case 'other':
+        return '其他';
+      default:
+        return '';
+    }
+  }
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    return UserProfile(
+      pid: json['pid'] as String? ?? '',
+      name: (json['name'] ?? json['nickname']) as String? ?? '',
+      avatarUrl: json['avatarUrl'] as String?,
+      bio: json['bio'] as String?,
+      gender: json['gender'] as String?,
+      region: json['region'] as String?,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+      lastSeenAt: DateTime.tryParse(json['lastSeenAt'] as String? ?? ''),
+      chatId: json['chatId'] as String? ?? '',
+      accountHint: json['accountHint'] as String?,
+      self: json['self'] == true,
     );
   }
 }

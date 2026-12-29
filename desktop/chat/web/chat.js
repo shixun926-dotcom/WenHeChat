@@ -1,13 +1,14 @@
 'use strict';
-const APP_VERSION = '0.3.4';
-const APP_BUILD = 7;
+const APP_VERSION = '0.4.0';
+const APP_BUILD = 9;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
-const selected = new Map(), drafts = new Map(), entries = new Map();
+const selected = new Map(), drafts = new Map(), entries = new Map(), roomNodes = new Map(), contactCache = new Map();
+const loadedAvatars = new Set();
 let server, token, user, restricted, ws, retry, alertTimer, queryTimer, pendingCall;
-let rooms = [], current, generation = 0, loadId = 0, roomRequest = 0;
-let hasMore = false, reading = 0, reconnects = 0, looking = 0;
+let rooms = [], directory = [], sideTab = 'rooms', profileTarget = null, current, generation = 0, loadId = 0, roomRequest = 0;
+let hasMore = false, reading = 0, reconnects = 0, looking = 0, dirRequest = 0;
 let pendingUpdate = null, avStream = null, avAudioCtx = null, avMeterTimer = null;
 
 function node(tag, text, className) {
@@ -26,6 +27,20 @@ function icon(name) {
   return svg;
 }
 const initials = new Intl.Segmenter('zh', { granularity:'grapheme' });
+function avatarThumb(url) {
+  if (!url || !/^https:\/\/[a-z0-9-]+\.oss-cn-beijing\.aliyuncs\.com\/[^?]+$/i.test(url)) return url || '';
+  return url + '?x-oss-process=image/resize,m_fill,w_256,h_256/quality,q_82';
+}
+function preloadAvatars(urls) {
+  for (const raw of urls) {
+    const thumb = avatarThumb(raw);
+    if (!thumb || loadedAvatars.has(thumb)) continue;
+    const pre = new Image();
+    pre.referrerPolicy = 'no-referrer';
+    pre.onload = () => loadedAvatars.add(thumb);
+    pre.src = thumb;
+  }
+}
 function avatar(name, url, group = false) {
   const label = name?.trim() || '?';
   // 与移动端使用相同的 Unicode 码点计算，保证联系人跨端颜色一致。
@@ -34,15 +49,39 @@ function avatar(name, url, group = false) {
   const el = node('span',null,'avatar tone' + tone + (group ? ' group' : ''));
   el.setAttribute('aria-hidden','true');
   el.append(group ? icon('group') : initials.segment(label).containing(0).segment);
-  if (/^https:\/\//i.test(url)) {
-    const img = node('img');
+  const thumb = avatarThumb(url);
+  if (/^https:\/\//i.test(thumb)) {
+    const img = node('img', null, 'avatarImg');
     img.alt = '';
     img.referrerPolicy = 'no-referrer';
+    img.decoding = loadedAvatars.has(thumb) ? 'sync' : 'async';
+    img.loading = 'eager';
+    if (loadedAvatars.has(thumb)) img.classList.add('ready');
+    img.onload = () => { loadedAvatars.add(thumb); img.classList.add('ready'); };
     img.onerror = () => img.remove();
-    img.src = url;
+    img.src = thumb;
+    el.dataset.src = thumb;
     el.append(img);
   }
   return el;
+}
+function chatIdOf(pid) {
+  const clean = String(pid || '').replace(/-/g, '').toUpperCase();
+  return clean ? 'WH-' + clean.slice(0, 8) : '';
+}
+function genderText(g) {
+  return g === 'male' ? '男' : g === 'female' ? '女' : g === 'other' ? '其他' : '';
+}
+function renderMyProfile() {
+  if (!user) return;
+  $('me').textContent = user.nickname || user.name || '未命名';
+  $('myAvatar').replaceChildren(avatar(user.nickname || user.name, user.avatarUrl));
+  if ($('mePreview')) $('mePreview').replaceChildren(avatar(user.nickname || user.name, user.avatarUrl));
+}
+async function copyText(text, label = '已复制') {
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); toast(label); }
+  catch { toast('复制失败，请手动选中复制'); }
 }
 function toast(message, duration = 3400) {
   $('toast').textContent = message;
@@ -167,10 +206,17 @@ $('login').onsubmit = handle(async e => {
     localStorage.server = server;
     $('password').value = '';
     revealPassword(false);
-    $('me').textContent = user.nickname;
+    renderMyProfile();
     $('welcome').hidden = true;
     $('app').hidden = false;
+    switchSideTab('rooms');
     await refresh();
+    chat('profile').then(p => {
+      if (!user || p.pid !== user.pid) return;
+      user = { ...user, ...p, nickname: p.name };
+      renderMyProfile();
+    }).catch(() => {});
+    loadDirectory().catch(() => {});
     connect();
     checkUpdate(false).catch(() => {});
     const count = rooms.reduce((total,r)=>total+r.unread,0);
@@ -189,11 +235,15 @@ function logout(invalidate = true) {
   closeCall();
   token = user = current = ws = null;
   rooms = [];
+  directory = [];
+  profileTarget = null;
   entries.clear();
   drafts.clear();
   selected.clear();
+  roomNodes.clear();
+  contactCache.clear();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-  for (const id of ['rooms','messages','choices','whitelist']) $(id).replaceChildren();
+  for (const id of ['rooms','directory','messages','choices','whitelist','myAvatar']) $(id).replaceChildren();
   for (const id of ['password','search','text','secret','grantAccount']) $(id).value = '';
   $('thread').hidden = $('app').hidden = true;
   $('empty').hidden = $('welcome').hidden = false;
@@ -261,41 +311,134 @@ async function refresh() {
   const seq = ++roomRequest;
   const data = await chat('conversations');
   if (seq !== roomRequest) return;
+  preloadAvatars(data.flatMap(r => [r.avatarUrl, ...(r.members || []).map(m => m.avatarUrl)]));
   if (JSON.stringify(rooms) !== JSON.stringify(data) || !$('rooms').childElementCount) {
     rooms = data;
     renderRooms();
   }
 }
+function switchSideTab(tab) {
+  sideTab = tab;
+  const isRooms = tab === 'rooms';
+  $('tabRooms').classList.toggle('active', isRooms);
+  $('tabRooms').setAttribute('aria-selected', String(isRooms));
+  $('tabContacts').classList.toggle('active', !isRooms);
+  $('tabContacts').setAttribute('aria-selected', String(!isRooms));
+  $('rooms').hidden = !isRooms;
+  $('directory').hidden = isRooms;
+  $('sideTitle').textContent = isRooms ? '消息' : '通讯录';
+  $('search').placeholder = isRooms ? '搜索会话、成员或消息' : '搜索联系人、签名或地区';
+  if (isRooms) renderRooms();
+  else { renderDirectory(); loadDirectory().catch(() => {}); }
+}
+function groupKey(name) {
+  const ch = (name || '#').trim().charAt(0).toUpperCase();
+  return /^[A-Z]$/.test(ch) ? ch : '#';
+}
+async function loadDirectory() {
+  const seq = ++dirRequest;
+  const data = await chat('contacts');
+  if (seq !== dirRequest) return;
+  directory = data;
+  contactCache.clear();
+  for (const p of data) contactCache.set(p.pid, p);
+  preloadAvatars(data.map(p => p.avatarUrl));
+  if (sideTab === 'contacts') renderDirectory();
+}
+function renderDirectory() {
+  const q = $('search').value.trim().toLowerCase();
+  const list = directory.filter(p => !q || [p.name, p.bio, p.region].some(v => v?.toLowerCase().includes(q)));
+  const frag = document.createDocumentFragment();
+  if (!q) {
+    const grp = node('button', null, 'dirAction');
+    const ic = node('span', null, 'dirIcon');
+    ic.append(icon('group'));
+    grp.append(ic, node('strong', '新建群聊'));
+    grp.onclick = handle(async () => { $('add').click(); });
+    frag.append(grp);
+  }
+  const buckets = new Map();
+  for (const p of list) {
+    const k = groupKey(p.name);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(p);
+  }
+  const keys = [...buckets.keys()].sort((a, b) => a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b));
+  for (const k of keys) {
+    frag.append(node('div', k, 'dirGroup'));
+    for (const p of buckets.get(k)) {
+      const row = node('button', null, 'room');
+      const info = node('div', null, 'grow');
+      info.append(node('strong', p.name || '未命名用户'),
+        node('small', p.bio || p.region || '点击查看资料'));
+      row.append(avatar(p.name, p.avatarUrl), info);
+      row.onclick = handle(() => openProfileCard(p.pid, p));
+      frag.append(row);
+    }
+  }
+  if (!list.length) frag.append(node('p', q ? '没有匹配的联系人' : '暂无联系人', 'hint'));
+  $('directory').replaceChildren(frag);
+}
 function renderRooms() {
   const q = $('search').value.trim().toLowerCase();
-  const nodes = [];
+  const visible = [];
+  const alive = new Set();
   for (const room of rooms) {
     if (q && ![room.displayName, room.lastMessage, ...room.members.map(m=>m.name)]
       .some(v => v?.toLowerCase().includes(q))) continue;
+    alive.add(room.id);
     const name = room.displayName || '未命名会话';
-    const row = node('button',null,'room');
-    row.classList.toggle('unread',room.unread > 0);
-    if (current?.id === room.id) {
-      row.classList.add('selected');
-      row.setAttribute('aria-current','true');
-    }
-    const info = node('div',null,'grow');
-    info.append(node('strong',name),node('small',room.lastMessage || '暂无消息'));
-    const tail = node('div',null,'tail');
-    tail.append(node('time',time(room.lastMessageAt,true)));
-    if (room.unread) {
-      const badge = node('span',room.unread > 99 ? '99+' : room.unread,'badge');
-      badge.setAttribute('aria-label',room.unread + ' 条未读消息');
-      tail.append(badge);
-    }
     const group = room.type === 'group';
-    row.append(avatar(room.displayName,room.avatarUrl,group),info,tail);
+    const avKey = name + '|' + avatarThumb(room.avatarUrl) + '|' + group;
+    let row = roomNodes.get(room.id);
+    if (!row) {
+      row = node('button',null,'room');
+      row.dataset.id = String(room.id);
+      const info = node('div',null,'grow');
+      info.append(node('strong',''),node('small',''));
+      const tail = node('div',null,'tail');
+      tail.append(node('time',''));
+      row.append(avatar(name,room.avatarUrl,group),info,tail);
+      row._avKey = avKey;
+      roomNodes.set(room.id, row);
+    } else if (row._avKey !== avKey) {
+      row.replaceChild(avatar(name,room.avatarUrl,group), row.firstChild);
+      row._avKey = avKey;
+    }
+    row.classList.toggle('unread',room.unread > 0);
+    const isSel = current?.id === room.id;
+    row.classList.toggle('selected', isSel);
+    if (isSel) row.setAttribute('aria-current','true');
+    else row.removeAttribute('aria-current');
+    const info = row.children[1];
+    info.children[0].textContent = name;
+    info.children[1].textContent = room.lastMessage || '暂无消息';
+    const tail = row.children[2];
+    tail.children[0].textContent = time(room.lastMessageAt,true);
+    let badge = tail.querySelector('.badge');
+    if (room.unread) {
+      if (!badge) { badge = node('span','','badge'); tail.append(badge); }
+      badge.textContent = room.unread > 99 ? '99+' : room.unread;
+      badge.setAttribute('aria-label',room.unread + ' 条未读消息');
+    } else if (badge) badge.remove();
     row.onclick = handle(()=>openRoom(room));
-    nodes.push(row);
+    visible.push(row);
   }
-  $('rooms').replaceChildren(...(nodes.length ? nodes : [node('p', q ? '没有匹配的会话':'还没有会话','hint')]));
+  for (const [id] of roomNodes) { if (!alive.has(id)) roomNodes.delete(id); }
+  const container = $('rooms');
+  if (!visible.length) {
+    container.replaceChildren(node('p', q ? '没有匹配的会话':'还没有会话','hint'));
+    return;
+  }
+  // 原位复用节点，避免刷新未读数时反复销毁/重建头像 img。
+  for (let i = 0; i < visible.length; i++) {
+    if (container.children[i] !== visible[i]) container.insertBefore(visible[i], container.children[i] || null);
+  }
+  while (container.children.length > visible.length) container.lastElementChild.remove();
 }
-$('search').oninput = renderRooms;
+$('search').oninput = () => sideTab === 'rooms' ? renderRooms() : renderDirectory();
+click('tabRooms', () => switchSideTab('rooms'));
+click('tabContacts', () => switchSideTab('contacts'));
 async function openRoom(room) {
   if (current) drafts.set(current.id,$('text').value);
   current = room;
@@ -304,6 +447,10 @@ async function openRoom(room) {
   $('text').value = drafts.get(room.id) || '';
   $('roomName').textContent = room.displayName || '未命名会话';
   $('roomAvatar').replaceChildren(avatar(room.displayName,room.avatarUrl,room.type === 'group'));
+  const peer = room.type === 'single' ? (room.members || []).find(m => m.pid !== user?.pid) : null;
+  $('roomAvatar').classList.toggle('clickable', Boolean(peer));
+  $('roomName').classList.toggle('clickable', Boolean(peer));
+  $('roomAvatar').onclick = $('roomName').onclick = peer ? handle(() => openProfileCard(peer.pid, peer)) : null;
   $('members').textContent = room.type === 'single' ? '' :
     room.members.length + ' 位成员 · ' + room.members.map(m=>m.name).join('、');
   $('members').title = $('members').textContent;
@@ -393,7 +540,14 @@ function renderMessage(m) {
   row.classList.toggle('follow',follow);
   const cluster = node('div',null,'cluster');
   if (!mine && current.type === 'group') {
-    row.append(follow ? node('span',null,'spacer') : avatar(m.senderName,m.senderAvatar));
+    if (follow) row.append(node('span',null,'spacer'));
+    else {
+      const av = avatar(m.senderName,m.senderAvatar);
+      av.classList.add('clickable');
+      av.title = '查看 ' + m.senderName + ' 的资料';
+      av.onclick = handle(() => openProfileCard(m.senderPid, { pid: m.senderPid, name: m.senderName, avatarUrl: m.senderAvatar }));
+      row.append(av);
+    }
     if (!follow) cluster.append(node('div',m.senderName,'meta'));
   }
   if (m.kind === 'file') {
@@ -514,7 +668,7 @@ async function contacts() {
       else selected.delete(p.pid);
       selection();
     };
-    label.append(avatar(p.name),node('span',p.name),box);
+    label.append(avatar(p.name, p.avatarUrl),node('span',p.name),box);
     return label;
   });
   $('choices').replaceChildren(...(choices.length ? choices : [node('p','未找到可用联系人','hint')]));
@@ -540,22 +694,131 @@ click('create',async ()=>{
   await refresh();
   await openRoom(room);
 });
-click('settingsBtn',()=>{
-  $('nickname').value = user.nickname;
+function paintProfileCard(p) {
+  profileTarget = p;
+  $('cardAvatarBtn').replaceChildren(avatar(p.name, p.avatarUrl));
+  $('cardAvatarBtn').onclick = /^https:\/\//i.test(p.avatarUrl || '') ? () => {
+    $('image').src = p.avatarUrl;
+    $('viewer').showModal();
+  } : null;
+  $('cardName').textContent = p.name || '未命名用户';
+  const g = genderText(p.gender);
+  $('cardGender').textContent = g;
+  $('cardGender').hidden = !g;
+  const cid = p.chatId || chatIdOf(p.pid);
+  $('cardChatId').textContent = cid ? '聊天号：' + cid : '';
+  $('copyCardId').hidden = !cid;
+  $('cardBio').textContent = p.bio || '这个人很懒，还没有写签名';
+  $('cardRegion').textContent = p.region || '未设置';
+  $('cardActive').textContent = p.lastSeenAt ? time(p.lastSeenAt) : '未知';
+  $('cardJoined').textContent = p.createdAt ? new Date(p.createdAt).toLocaleDateString('zh-CN') : '未知';
+  $('cardActions').hidden = p.pid === user?.pid;
+}
+async function openProfileCard(pid, fallback) {
+  if (!pid) return;
+  const cached = fallback || contactCache.get(pid) || { pid, name: '' };
+  paintProfileCard(cached);
+  if (!$('profileCard').open) $('profileCard').showModal();
+  const data = await chat('profile/' + encodeURIComponent(pid));
+  contactCache.set(pid, data);
+  if ($('profileCard').open && profileTarget?.pid === pid) paintProfileCard(data);
+}
+click('copyCardId', () => copyText(profileTarget?.chatId || chatIdOf(profileTarget?.pid), '已复制聊天号'));
+click('cardMsg', async () => {
+  if (!profileTarget) return;
+  const room = await chat('conversations', { type:'single', memberPids:[profileTarget.pid] });
+  $('profileCard').close();
+  await refresh();
+  await openRoom(room);
+});
+async function callProfilePeer(video) {
+  if (!profileTarget) return;
+  const room = await chat('conversations', { type:'single', memberPids:[profileTarget.pid] });
+  $('profileCard').close();
+  await refresh();
+  await openRoom(room);
+  await openCall(null, video);
+}
+click('cardAudio', () => callProfilePeer(false));
+click('cardVideo', () => callProfilePeer(true));
+
+async function openSettingsModal() {
+  renderMyProfile();
+  $('nickname').value = user.nickname || user.name || '';
+  $('bio').value = user.bio || '';
+  $('gender').value = user.gender || '';
+  $('region').value = user.region || '';
+  $('meChatId').textContent = '聊天号：' + (user.chatId || chatIdOf(user.pid));
+  $('meAccount').textContent = user.accountHint ? '账号：' + user.accountHint : '';
   $('address').textContent = server + '  ·  ' + (window.chatProxy || '系统代理');
   $('settings').showModal();
+  try {
+    const p = await chat('profile');
+    if (p.pid === user.pid) {
+      user = { ...user, ...p, nickname: p.name };
+      renderMyProfile();
+      $('nickname').value = p.name || '';
+      $('bio').value = p.bio || '';
+      $('gender').value = p.gender || '';
+      $('region').value = p.region || '';
+      $('meChatId').textContent = '聊天号：' + (p.chatId || chatIdOf(p.pid));
+      $('meAccount').textContent = p.accountHint ? '账号：' + p.accountHint : '';
+    }
+  } catch {}
+}
+click('settingsBtn', openSettingsModal);
+$('profileBar').onclick = e => { if (e.target.closest('#settingsBtn')) return; openSettingsModal(); };
+$('profileBar').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSettingsModal(); } };
+click('copyMyId', () => copyText(user?.chatId || chatIdOf(user?.pid), '已复制聊天号'));
+click('avatarPickBtn', () => $('avatarFile').click());
+click('changeAvatar', () => $('avatarFile').click());
+async function shrinkAvatarFile(file) {
+  if (file.type === 'image/gif') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const max = 512;
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    bmp.close?.();
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.86));
+    if (blob && blob.size > 0 && blob.size < file.size) {
+      return new File([blob], 'avatar.jpg', { type: 'image/jpeg' });
+    }
+  } catch {}
+  return file;
+}
+$('avatarFile').onchange = handle(async () => {
+  const file = $('avatarFile').files[0];
+  $('avatarFile').value = '';
+  if (!file) return;
+  if (file.size > 8 * 1024 * 1024) throw Error('请选择 8 MB 以内的图片');
+  const ready = await shrinkAvatarFile(file);
+  if (ready.size > 2 * 1024 * 1024) throw Error('头像压缩后仍超过 2 MB，请换一张图片');
+  const form = new FormData();
+  form.append('file', ready);
+  toast('正在上传头像…');
+  const updated = await api('auth/avatar', form);
+  user = { ...user, ...updated, nickname: updated.nickname || user.nickname };
+  renderMyProfile();
+  await refresh();
+  toast('头像已更新');
 });
 click('save',async ()=>{
   const nickname = $('nickname').value.trim();
-  if (nickname !== user.nickname) {
-    if (nickname.length < 2 || nickname.length > 20) throw Error('昵称需 2–20 字');
-    await chat('profile',{nickname});
-    user.nickname = nickname;
-    $('me').textContent = nickname;
-  }
+  if (nickname.length < 2 || nickname.length > 20) throw Error('昵称需 2–20 字');
+  const bio = $('bio').value.trim();
+  const gender = $('gender').value;
+  const region = $('region').value.trim();
+  const updated = await chat('profile',{nickname, bio, gender, region});
+  user = { ...user, ...updated, nickname: updated.name };
+  renderMyProfile();
   localStorage.alerts = $('alerts').checked ? 'on' : 'off';
   $('settings').close();
-  toast('设置已保存');
+  toast('资料与设置已保存');
 });
 function lock() {
   $('secret').value = $('grantAccount').value = '';

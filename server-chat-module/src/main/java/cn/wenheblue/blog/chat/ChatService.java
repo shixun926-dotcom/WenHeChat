@@ -142,6 +142,13 @@ public class ChatService {
             pid = row.getUserPid();
         }
         if (!isWhitelisted(pid)) return null;
+        try {
+            userMapper.update(null, new LambdaUpdateWrapper<GameUser>()
+                    .eq(GameUser::getPid, pid)
+                    .set(GameUser::getLastSeenAt, LocalDateTime.now()));
+        } catch (Exception ignored) {
+            // 更新最近在线时间失败不阻塞 WebSocket 连接
+        }
         return auth.userByPid(pid);
     }
 
@@ -183,13 +190,87 @@ public class ChatService {
     }
 
     public void updateNickname(SiteAuthService.AuthUser user, String nickname) {
-        requireWhitelisted(user.pid());
-        String name = nickname.trim();
-        if (name.length() < 2 || name.length() > 20 || name.chars().anyMatch(Character::isISOControl)) {
-            throw new BizException("昵称需 2–20 字，不能包含控制字符");
+        updateProfile(user, new ChatViews.ProfileRequest(nickname, null, null, null));
+    }
+
+    public ChatViews.UserProfileView getProfile(SiteAuthService.AuthUser viewer, String targetPid) {
+        requireWhitelisted(viewer.pid());
+        String pid = (targetPid == null || targetPid.isBlank()) ? viewer.pid() : targetPid.trim();
+        GameUser target = userMapper.selectById(pid);
+        if (target == null || target.isGuest()) {
+            throw new BizException("找不到该用户");
         }
-        userMapper.update(null, new LambdaUpdateWrapper<GameUser>()
-                .eq(GameUser::getPid, user.pid()).set(GameUser::getName, name));
+        boolean self = pid.equals(viewer.pid());
+        if (!self && restricted() && whitelistMapper.selectById(pid) == null) {
+            throw new BizException("找不到该用户");
+        }
+        return toProfileView(target, self);
+    }
+
+    public ChatViews.UserProfileView updateProfile(SiteAuthService.AuthUser user, ChatViews.ProfileRequest request) {
+        requireWhitelisted(user.pid());
+        if (request == null) throw new BizException("请提供要更新的资料");
+        LambdaUpdateWrapper<GameUser> update = new LambdaUpdateWrapper<GameUser>()
+                .eq(GameUser::getPid, user.pid());
+        boolean changed = false;
+
+        if (request.nickname() != null) {
+            String name = request.nickname().trim();
+            if (name.length() < 2 || name.length() > 20 || name.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("昵称需 2–20 字，不能包含控制字符");
+            }
+            update.set(GameUser::getName, name);
+            changed = true;
+        }
+        if (request.bio() != null) {
+            String bio = request.bio().trim();
+            if (bio.length() > 120 || bio.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("个性签名不能超过 120 字，不能包含控制字符");
+            }
+            update.set(GameUser::getBio, bio.isEmpty() ? null : bio);
+            changed = true;
+        }
+        if (request.gender() != null) {
+            String gender = request.gender().trim().toLowerCase(Locale.ROOT);
+            if (!gender.isEmpty() && !Set.of("male", "female", "other", "secret").contains(gender)) {
+                throw new BizException("性别选项无效");
+            }
+            update.set(GameUser::getGender, gender.isEmpty() || "secret".equals(gender) ? null : gender);
+            changed = true;
+        }
+        if (request.region() != null) {
+            String region = request.region().trim();
+            if (region.length() > 40 || region.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("地区不能超过 40 字，不能包含控制字符");
+            }
+            update.set(GameUser::getRegion, region.isEmpty() ? null : region);
+            changed = true;
+        }
+        if (changed) {
+            userMapper.update(null, update);
+        }
+        GameUser updated = userMapper.selectById(user.pid());
+        if (updated == null) throw new BizException("找不到该用户");
+        return toProfileView(updated, true);
+    }
+
+    private ChatViews.UserProfileView toProfileView(GameUser u, boolean self) {
+        String compact = u.getPid() == null ? "" : u.getPid().replace("-", "");
+        String chatId = compact.isEmpty() ? "" : "WH-" + compact.substring(0, Math.min(8, compact.length())).toUpperCase(Locale.ROOT);
+        String hint = self ? maskAccount(u.getUsername()) : null;
+        return new ChatViews.UserProfileView(
+                u.getPid(), u.getName(), storage.toInlineUrl(u.getAvatarUrl()),
+                u.getBio(), u.getGender(), u.getRegion(),
+                u.getCreatedAt(), u.getLastSeenAt(), chatId, hint, self);
+    }
+
+    private static String maskAccount(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String s = raw.trim();
+        int at = s.indexOf('@');
+        if (at > 1) return s.substring(0, 1) + "***" + s.substring(at);
+        if (s.length() >= 7) return s.substring(0, 3) + "****" + s.substring(s.length() - 4);
+        return s;
     }
 
     public List<Map<String, String>> iceServers(String pid) {
@@ -221,13 +302,17 @@ public class ChatService {
         requireAdmin(adminToken);
         return whitelistMapper.selectList(null).stream()
                 .map(row -> {
-                    SiteAuthService.AuthUser u = auth.userByPid(row.getUserPid());
-                    return new ChatViews.WhitelistView(row.getUserPid(), u == null ? "已注销" : u.nickname(), row.getCreatedAt());
+                    GameUser u = userMapper.selectById(row.getUserPid());
+                    if (u == null || u.isGuest()) {
+                        return new ChatViews.WhitelistView(row.getUserPid(), "已注销", row.getCreatedAt());
+                    }
+                    return new ChatViews.WhitelistView(u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
+                            u.getBio(), u.getGender(), u.getRegion(), row.getCreatedAt(), u.getLastSeenAt());
                 })
                 .toList();
     }
 
-    /** 供 App 按账号或昵称搜索联系人；返回站点注册用户，不暴露游客账号。 */
+    /** 供 App 按账号或昵称搜索联系人；返回站点注册用户，不暴露游客账号及手机号/邮箱。 */
     public List<ChatViews.WhitelistView> listContacts(SiteAuthService.AuthUser user, String query) {
         requireWhitelisted(user.pid());
         String q = query == null ? "" : query.trim();
@@ -235,14 +320,17 @@ public class ChatService {
                 .eq(GameUser::getIsGuest, 0)
                 .isNotNull(GameUser::getPasswordHash)
                 .ne(GameUser::getPasswordHash, "")
-                .last("LIMIT 50");
+                .orderByAsc(GameUser::getName)
+                .last("LIMIT 200");
         wrapper.ne(GameUser::getPid, user.pid());
         if (restricted()) wrapper.inSql(GameUser::getPid, "SELECT user_pid FROM chat_whitelist");
         if (!q.isEmpty()) {
-            wrapper.and(w -> w.like(GameUser::getUsername, q).or().like(GameUser::getName, q));
+            wrapper.and(w -> w.like(GameUser::getUsername, q).or().like(GameUser::getName, q)
+                    .or().like(GameUser::getRegion, q));
         }
         return userMapper.selectList(wrapper).stream()
-                .map(u -> new ChatViews.WhitelistView(u.getPid(), u.getName(), u.getCreatedAt()))
+                .map(u -> new ChatViews.WhitelistView(u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
+                        u.getBio(), u.getGender(), u.getRegion(), u.getCreatedAt(), u.getLastSeenAt()))
                 .toList();
     }
 
@@ -355,7 +443,8 @@ public class ChatService {
         for (ChatMember member : members) {
             SiteAuthService.AuthUser u = auth.userByPid(member.getUserPid());
             if (u != null) {
-                memberViews.add(new ChatViews.MemberView(u.pid(), u.nickname(), u.avatarUrl(), member.getRole()));
+                memberViews.add(new ChatViews.MemberView(u.pid(), u.nickname(),
+                        storage.toInlineAvatarThumb(u.avatarUrl()), member.getRole()));
             }
         }
         String displayName = conversation.getName();
@@ -402,7 +491,15 @@ public class ChatService {
         boolean hasMore = rows.size() > limit;
         if (hasMore) rows = new ArrayList<>(rows.subList(0, limit));
         Collections.reverse(rows);
-        return new ChatViews.MessagePage(rows.stream().map(this::toView).toList(), hasMore);
+        Set<String> senderPids = rows.stream()
+                .map(ChatMessage::getSenderPid)
+                .filter(p -> p != null && !p.isBlank())
+                .collect(Collectors.toSet());
+        Map<String, String> liveAvatars = senderPids.isEmpty() ? Map.of()
+                : userMapper.selectBatchIds(senderPids).stream()
+                    .filter(u -> u.getAvatarUrl() != null && !u.getAvatarUrl().isBlank())
+                    .collect(Collectors.toMap(GameUser::getPid, GameUser::getAvatarUrl, (a, b) -> a));
+        return new ChatViews.MessagePage(rows.stream().map(m -> toView(m, liveAvatars)).toList(), hasMore);
     }
 
     @Transactional
@@ -553,12 +650,17 @@ public class ChatService {
 
     public String uploadImage(SiteAuthService.AuthUser user, MultipartFile file) {
         requireWhitelisted(user.pid());
-        return storage.uploadChatImage(file);
+        return storage.toInlineUrl(storage.uploadChatImage(file));
     }
 
     private ChatViews.MessageView toView(ChatMessage message) {
+        return toView(message, Map.of());
+    }
+
+    private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars) {
+        String rawAvatar = liveAvatars.getOrDefault(message.getSenderPid(), message.getSenderAvatar());
         return new ChatViews.MessageView(message.getId(), message.getConversationId(), message.getSenderPid(),
-                message.getSenderName(), message.getSenderAvatar(), message.getKind(), message.getContent(),
-                message.getImageUrl(), message.getClientMsgId(), message.getCreatedAt());
+                message.getSenderName(), storage.toInlineAvatarThumb(rawAvatar), message.getKind(), message.getContent(),
+                storage.toInlineUrl(message.getImageUrl()), message.getClientMsgId(), message.getCreatedAt());
     }
 }

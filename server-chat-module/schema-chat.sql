@@ -69,3 +69,8 @@ CREATE TABLE IF NOT EXISTS chat_push_device (
   UNIQUE KEY uk_chat_push_token (token_kind, device_token),
   KEY idx_chat_push_user (user_pid, token_kind)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- v0.4.0 宿主用户表 game_user 新增资料扩展列（已存在则跳过）
+ALTER TABLE game_user ADD COLUMN bio VARCHAR(160) NULL;
+ALTER TABLE game_user ADD COLUMN gender VARCHAR(16) NULL;
+ALTER TABLE game_user ADD COLUMN region VARCHAR(64) NULL;

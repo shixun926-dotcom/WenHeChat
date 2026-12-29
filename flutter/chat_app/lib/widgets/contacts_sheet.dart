@@ -8,6 +8,7 @@ import '../theme.dart';
 import '../utils/format.dart';
 import '../utils/ui.dart';
 import 'app_avatar.dart';
+import 'liquid_glass.dart';
 
 /// 联系人选择弹层：单聊选一人，群聊可多选并填写群名称。
 class ContactsSheet extends StatefulWidget {
@@ -242,69 +243,74 @@ class _ContactsSheetState extends State<ContactsSheet> {
   Widget _buildContactTile(Contact contact) {
     final selected = _selected.contains(contact.pid);
     final joinLabel = Fmt.joinDate(contact.createdAt);
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: selected ? AppColors.tint : AppColors.card,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: widget.multi
-              ? () => _toggle(contact.pid)
-              : () => Navigator.of(context).pop([contact]),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                AppAvatar(name: contact.name, size: 40),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        contact.name.isEmpty ? '未命名用户' : contact.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w600,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                      if (joinLabel.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          joinLabel,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: AppColors.slate500,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (widget.multi)
-                  Checkbox(
-                    value: selected,
-                    onChanged: (_) => _toggle(contact.pid),
-                    visualDensity: VisualDensity.compact,
-                  )
-                else
-                  const Icon(
-                    Icons.chevron_right,
-                    size: 20,
-                    color: AppColors.slate400,
-                  ),
-              ],
-            ),
+    return SpringTap(
+      onTap: widget.multi
+          ? () => _toggle(contact.pid)
+          : () => Navigator.of(context).pop([contact]),
+      pressedScale: 0.97,
+      haptic: true,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.accentSoft : AppColors.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected
+                ? AppColors.accent.withValues(alpha: 0.35)
+                : AppColors.line2,
+            width: selected ? 1 : 0.6,
           ),
+          boxShadow: selected ? null : AppColors.softShadow,
+        ),
+        child: Row(
+          children: [
+            AppAvatar(name: contact.name, imageUrl: contact.avatarUrl, size: 42),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    contact.name.isEmpty ? '未命名用户' : contact.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight:
+                          selected ? FontWeight.w700 : FontWeight.w600,
+                      letterSpacing: -0.2,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                  if (joinLabel.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      joinLabel,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.slate500,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (widget.multi)
+              Checkbox(
+                value: selected,
+                onChanged: (_) => _toggle(contact.pid),
+                visualDensity: VisualDensity.compact,
+              )
+            else
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: AppColors.label3,
+              ),
+          ],
         ),
       ),
     );

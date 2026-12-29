@@ -89,8 +89,8 @@ void main() {
       () async {
     final info = UpdateInfo.fromJson({
       'platform': 'android',
-      'latestVersion': '0.3.4',
-      'latestBuild': 7,
+      'latestVersion': '0.4.0',
+      'latestBuild': 9,
       'force': true,
       'releaseNotes': '新版本说明',
       'downloadUrl': 'https://example.com/WenHeChat.apk',
@@ -101,10 +101,10 @@ void main() {
     expect(info.hasUpdate, isTrue);
     expect(info.force, isTrue);
     expect(info.isNewerThan('0.3.2', 5), isTrue);
-    expect(info.isNewerThan('0.3.3', 6), isTrue);
-    expect(info.isNewerThan('0.3.4', 7), isFalse);
+    expect(info.isNewerThan('0.3.5', 8), isTrue);
+    expect(info.isNewerThan('0.4.0', 9), isFalse);
     expect(info.isNewerThan('0.3.2', 0), isTrue);
-    expect(info.isNewerThan('0.4.0', 0), isFalse);
+    expect(info.isNewerThan('0.5.0', 0), isFalse);
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -117,8 +117,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.3.5',
-          'latestBuild': 8,
+          'latestVersion': '0.4.1',
+          'latestBuild': 10,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -138,11 +138,11 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.3.5');
+    expect(result.latestVersion, '0.4.1');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.3.4'));
-    expect(seen.single, contains('build=7'));
+    expect(seen.single, contains('currentVersion=0.4.0'));
+    expect(seen.single, contains('build=9'));
   });
 
   test('HTTP client sends authenticated requests through the configured proxy',

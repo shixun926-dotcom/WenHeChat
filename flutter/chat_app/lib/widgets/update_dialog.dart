@@ -8,6 +8,7 @@ import '../chat_socket.dart';
 import '../config.dart';
 import '../models.dart';
 import '../theme.dart';
+import 'liquid_glass.dart';
 
 Future<void> showUpdateDialog(
   BuildContext context, {
@@ -111,68 +112,154 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         '当前 v${AppConfig.version} → 最新 v${widget.info.latestVersion}${size.isEmpty ? '' : ' · $size'}';
     return PopScope(
       canPop: !widget.info.force && !_busy,
-      child: AlertDialog(
-        title: Text('发现新版本 v${widget.info.latestVersion}'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(meta,
-                  style:
-                      const TextStyle(fontSize: 12.5, color: AppColors.slate500)),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.slate50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Text(
-                  widget.info.releaseNotes.trim().isEmpty
-                      ? '包含体验改进与问题修复。'
-                      : widget.info.releaseNotes.trim(),
-                  style: const TextStyle(fontSize: 13, height: 1.5),
-                ),
-              ),
-              if (_busy && !Platform.isIOS) ...[
-                const SizedBox(height: 14),
-                LinearProgressIndicator(value: _progress > 0 ? _progress / 100 : null),
-                const SizedBox(height: 6),
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        child: LiquidGlass(
+          borderRadius: BorderRadius.circular(26),
+          blur: 32,
+          tint: AppColors.glassBgStrong,
+          boxShadow: AppColors.dockShadow,
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Text(
-                  _progress >= 100
-                      ? '校验通过，正在调起安装器…'
-                      : '正在下载并校验安装包… $_progress%',
-                  style: const TextStyle(fontSize: 12, color: AppColors.slate500),
+                  '发现新版本 v${widget.info.latestVersion}',
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(meta,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: AppColors.slate500)),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.card,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.line2, width: 0.6),
+                  ),
+                  child: Text(
+                    widget.info.releaseNotes.trim().isEmpty
+                        ? '包含体验改进与问题修复。'
+                        : widget.info.releaseNotes.trim(),
+                    style: const TextStyle(
+                        fontSize: 13.5, height: 1.5, color: AppColors.ink2),
+                  ),
+                ),
+                if (_busy && !Platform.isIOS) ...[
+                  const SizedBox(height: 14),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      value: _progress > 0 ? _progress / 100 : null,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _progress >= 100
+                        ? '校验通过，正在调起安装器…'
+                        : '正在下载并校验安装包… $_progress%',
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.slate500),
+                  ),
+                ],
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(_error!,
+                      style: const TextStyle(
+                          fontSize: 12.5, color: AppColors.critText)),
+                ],
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    if (!widget.info.force && !_busy)
+                      SpringTap(
+                        onTap: () => Navigator.of(context).pop(),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 10),
+                          child: Text(
+                            '稍后提醒',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.slate500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    const Spacer(),
+                    if (widget.info.mirrorUrl.isNotEmpty) ...[
+                      SpringTap(
+                        onTap: _busy ? null : () => _start(useMirror: true),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: AppColors.fill2,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            '备用镜像',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.accentText,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    SpringTap(
+                      onTap: _busy ? null : () => _start(useMirror: false),
+                      haptic: true,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 11),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [AppColors.accent, AppColors.accentFill],
+                          ),
+                          borderRadius: BorderRadius.circular(13),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x380071EC),
+                              blurRadius: 12,
+                              offset: Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          Platform.isIOS ? '前往更新' : '下载并安装',
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(_error!,
-                    style:
-                        const TextStyle(fontSize: 12, color: AppColors.critText)),
-              ],
-            ],
+            ),
           ),
         ),
-        actions: [
-          if (!widget.info.force && !_busy)
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('稍后提醒'),
-            ),
-          if (widget.info.mirrorUrl.isNotEmpty)
-            OutlinedButton(
-              onPressed: _busy ? null : () => _start(useMirror: true),
-              child: const Text('备用镜像'),
-            ),
-          FilledButton(
-            onPressed: _busy ? null : () => _start(useMirror: false),
-            child: Text(Platform.isIOS ? '前往更新' : '下载并安装'),
-          ),
-        ],
       ),
     );
   }

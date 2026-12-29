@@ -2,10 +2,13 @@ import 'package:chat_app/api.dart';
 import 'package:chat_app/chat_socket.dart';
 import 'package:chat_app/models.dart';
 import 'package:chat_app/screens/conversations_screen.dart';
+import 'package:chat_app/screens/friend_profile_screen.dart';
 import 'package:chat_app/screens/login_screen.dart';
 import 'package:chat_app/store.dart';
 import 'package:chat_app/theme.dart';
 import 'package:chat_app/widgets/app_avatar.dart';
+import 'package:chat_app/widgets/contacts_sheet.dart';
+import 'package:chat_app/widgets/liquid_glass.dart';
 import 'package:chat_app/widgets/message_bubble.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,8 +42,38 @@ class FixtureApi extends ApiClient {
       ];
 
   @override
-  Future<List<Contact>> contacts(String query) async =>
-      [Contact(pid: 'p2', name: '小张')];
+  Future<List<Contact>> contacts(String query) async => [
+        Contact(
+          pid: 'p2',
+          name: '小张',
+          bio: '喜欢简洁设计',
+          gender: 'female',
+          region: '上海',
+          createdAt: DateTime(2026, 1, 12),
+        ),
+      ];
+
+  @override
+  Future<UserProfile> myProfile() async => UserProfile(
+        pid: 'me',
+        name: '文禾',
+        bio: 'Hi there',
+        region: '北京',
+        chatId: 'WH-ME000001',
+        accountHint: '182****0000',
+        self: true,
+      );
+
+  @override
+  Future<UserProfile> userProfile(String pid) async => UserProfile(
+        pid: pid,
+        name: '小张',
+        bio: '喜欢简洁设计',
+        gender: 'female',
+        region: '上海',
+        chatId: 'WH-P2000001',
+        createdAt: DateTime(2026, 1, 12),
+      );
 
   @override
   Future<MessagePage> messages(int conversationId,
@@ -116,7 +149,11 @@ void main() {
   testWidgets('Search matches members, clears, and restores the unread counter',
       (tester) async {
     await openList(tester, scale: 1.3);
-    expect(find.text('99+'), findsOneWidget);
+    expect(
+        find.byWidgetPredicate(
+            (w) => w is Text && w.semanticsLabel == '103 条未读消息'),
+        findsOneWidget);
+    expect(find.text('99+'), findsNWidgets(2));
     await tester.enterText(find.byType(TextField), '小张');
     await tester.pumpAndSettle(const Duration(milliseconds: 150));
     expect(find.text('林知夏'), findsNothing);
@@ -136,7 +173,11 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 315);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '新群');
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -220));
+    await tester.drag(
+        find.descendant(
+            of: find.byType(ContactsSheet),
+            matching: find.byType(CustomScrollView)),
+        const Offset(0, -220));
     await tester.pumpAndSettle();
     await tester.tap(find.text('小张'));
     await tester.pumpAndSettle();
@@ -155,9 +196,9 @@ void main() {
     expect(find.byType(AppAvatar), findsOneWidget);
     expect(
         tester
-            .widget<IconButton>(
-                find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded))
-            .onPressed,
+            .widget<SpringTap>(
+                find.widgetWithIcon(SpringTap, Icons.arrow_upward_rounded))
+            .onTap,
         isNull);
     await tester.enterText(find.byType(TextField), '第一行\n第二行');
     await tester.pumpAndSettle();
@@ -230,5 +271,45 @@ void main() {
     await tester.pump();
     expect(tester.widget<TextField>(find.byType(TextField).last).obscureText,
         isFalse);
+  });
+
+  testWidgets('Contacts tab lists friends and opens FriendProfileScreen',
+      (tester) async {
+    await openList(tester);
+    await tester.tap(find.text('通讯录'));
+    await tester.pumpAndSettle();
+    expect(find.text('新建群聊'), findsOneWidget);
+    expect(find.text('小张'), findsOneWidget);
+    expect(find.text('喜欢简洁设计'), findsOneWidget);
+    await tester.tap(find.text('小张'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FriendProfileScreen), findsOneWidget);
+    expect(find.text('聊天号：WH-P2000001'), findsOneWidget);
+    expect(find.text('发消息'), findsOneWidget);
+    expect(find.text('上海'), findsOneWidget);
+  });
+
+  testWidgets('Me tab shows enriched personal profile hub', (tester) async {
+    await openList(tester);
+    await tester.tap(find.text('我'));
+    await tester.pumpAndSettle();
+    expect(find.text('文禾'), findsOneWidget);
+    expect(find.text('编辑个人资料'), findsOneWidget);
+    expect(find.text('系统设置'), findsOneWidget);
+    expect(find.text('检查更新'), findsOneWidget);
+  });
+
+  test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {
+    const raw =
+        'https://myweb-wenhe.oss-cn-beijing.aliyuncs.com/avatar/2026/a.jpg';
+    expect(
+      AppAvatar.thumbnailUrl(raw),
+      '$raw?x-oss-process=image/resize,m_fill,w_256,h_256/quality,q_82',
+    );
+    expect(
+      AppAvatar.thumbnailUrl('https://example.com/a.jpg'),
+      'https://example.com/a.jpg',
+    );
+    expect(AppAvatar.thumbnailUrl('  '), isEmpty);
   });
 }

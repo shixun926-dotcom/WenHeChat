@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 图片全屏预览：支持双指缩放、拖动查看，深色背景减少干扰。
 class ImagePreviewScreen extends StatelessWidget {
@@ -66,17 +67,15 @@ class ImagePreviewScreen extends StatelessWidget {
           ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(12),
               child: Align(
                 alignment: Alignment.topLeft,
-                child: IconButton(
+                child: GlassIconButton(
                   tooltip: '关闭',
+                  icon: Icons.close_rounded,
+                  dark: true,
+                  size: 42,
                   onPressed: () => Navigator.of(context).pop(),
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0x661E293B),
-                    foregroundColor: AppColors.slate50,
-                  ),
-                  icon: const Icon(Icons.close, size: 22),
                 ),
               ),
             ),

@@ -5,6 +5,7 @@ import '../api.dart';
 import '../config.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../widgets/liquid_glass.dart';
 import 'conversations_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -118,81 +119,146 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Widget _ambientOrb(double size, Color color) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: RadialGradient(
+          colors: [color, color.withValues(alpha: 0)],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark
-          .copyWith(statusBarColor: Colors.transparent),
+      value: SystemUiOverlayStyle.dark,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => FocusScope.of(context).unfocus(),
         child: Scaffold(
-          body: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0xFFDFEEFF),
-                  Color(0xFFF8FAFE),
-                  Color(0xFFEBE9FF)
-                ],
+          backgroundColor: AppColors.bg,
+          body: Stack(
+            children: [
+              // Ambient luminous mesh backdrop so the floating glass card refracts softly
+              Positioned(
+                top: -120,
+                left: -90,
+                child: _ambientOrb(360, const Color(0x33007AFF)),
               ),
-            ),
-            child: SafeArea(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: _buildForm(),
+              Positioned(
+                top: 120,
+                right: -110,
+                child: _ambientOrb(320, const Color(0x285E5CE6)),
+              ),
+              Positioned(
+                bottom: -100,
+                left: 40,
+                child: _ambientOrb(300, const Color(0x2234C759)),
+              ),
+              SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 20, vertical: 24),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 410),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildBrandHeader(),
+                          const SizedBox(height: 26),
+                          _buildGlassForm(),
+                          const SizedBox(height: 18),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 16),
+                            child: Text(
+                              '账号与网站完全共用，登录即同步历史会话。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.5,
+                                color: AppColors.slate500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _buildForm() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(22, 32, 22, 20),
-      decoration: BoxDecoration(
-        color: const Color(0xEEFFFFFF),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white),
-        boxShadow: AppColors.hoverShadow,
-      ),
+  Widget _buildBrandHeader() {
+    return Column(
+      children: [
+        Container(
+          width: 82,
+          height: 82,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(23),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.9),
+              width: 1.5,
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x240F1423),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+              ),
+              BoxShadow(
+                color: Color(0x14007AFF),
+                blurRadius: 18,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(21.5),
+            child: Image.asset('assets/logo.png', fit: BoxFit.cover),
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'WenHeChat',
+          style: TextStyle(
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.6,
+            color: AppColors.ink,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          '轻巧、私密的跨端实时对话',
+          style: TextStyle(
+            fontSize: 14,
+            color: AppColors.ink2,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGlassForm() {
+    return LiquidGlass(
+      borderRadius: BorderRadius.circular(26),
+      blur: 32,
+      padding: const EdgeInsets.fromLTRB(22, 24, 22, 16),
+      boxShadow: AppColors.dockShadow,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Center(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: Image.asset('assets/logo.png',
-                  width: 68, height: 68, fit: BoxFit.cover),
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'WenHeChat',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.8,
-                color: AppColors.ink),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            '使用网站账号登录，同步手机和电脑上的消息',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: AppColors.slate500),
-          ),
-          const SizedBox(height: 28),
           TextField(
             controller: _accountController,
             enabled: !_busy,
@@ -201,10 +267,12 @@ class _LoginScreenState extends State<LoginScreen> {
             autofillHints: const [AutofillHints.username],
             decoration: const InputDecoration(
               labelText: '手机号或邮箱',
+              prefixIcon: Icon(Icons.person_outline,
+                  size: 20, color: AppColors.slate500),
             ),
             onSubmitted: (_) => _passwordFocus.requestFocus(),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           TextField(
             controller: _passwordController,
             focusNode: _passwordFocus,
@@ -214,6 +282,8 @@ class _LoginScreenState extends State<LoginScreen> {
             autofillHints: const [AutofillHints.password],
             decoration: InputDecoration(
               labelText: '密码',
+              prefixIcon: const Icon(Icons.lock_outline,
+                  size: 20, color: AppColors.slate500),
               suffixIcon: IconButton(
                 onPressed: () => setState(() => _obscure = !_obscure),
                 tooltip: _obscure ? '显示密码' : '隐藏密码',
@@ -228,114 +298,172 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             onSubmitted: (_) => _login(),
           ),
-          if (_error != null) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppColors.critBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: AppColors.crit.withValues(alpha: 0.18),
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 1),
-                    child: Icon(
-                      Icons.error_outline,
-                      size: 16,
-                      color: AppColors.crit,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        height: 1.4,
-                        color: AppColors.critText,
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            child: _error == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: AppColors.critBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.crit.withValues(alpha: 0.24),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(Icons.error_outline,
+                                size: 16, color: AppColors.redFill),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _error!,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                height: 1.4,
+                                color: AppColors.critText,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
+          ),
+          const SizedBox(height: 18),
+          SpringTap(
+            onTap: _canSubmit ? _login : null,
+            pressedScale: 0.96,
+            haptic: true,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              height: 50,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(15),
+                gradient: _canSubmit
+                    ? const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [AppColors.accent, AppColors.accentFill],
+                      )
+                    : null,
+                color: _canSubmit ? null : AppColors.fill,
+                boxShadow: _canSubmit
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x420071EC),
+                          blurRadius: 16,
+                          offset: Offset(0, 6),
+                        ),
+                      ]
+                    : null,
               ),
-            ),
-          ],
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _canSubmit ? _login : null,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
-            ),
-            child: _busy
-                ? const SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.onPrimary,
+              alignment: Alignment.center,
+              child: _busy
+                  ? const SizedBox(
+                      height: 19,
+                      width: 19,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Text(
+                      '登录',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                        color: _canSubmit ? Colors.white : AppColors.slate400,
+                      ),
                     ),
-                  )
-                : const Text('登录'),
+            ),
           ),
           const SizedBox(height: 6),
           Center(
-            child: TextButton(
-              onPressed: () => setState(() => _showServer = !_showServer),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.dns_outlined, size: 15),
-                  const SizedBox(width: 6),
-                  Flexible(
+            child: SpringTap(
+              onTap: () => setState(() => _showServer = !_showServer),
+              pressedScale: 0.95,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.dns_outlined,
+                        size: 14, color: AppColors.slate600),
+                    const SizedBox(width: 5),
+                    Flexible(
                       child: Text(
-                    _showServer ? '收起服务器设置' : _hostLabel,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                  )),
-                  Icon(
-                    _showServer ? Icons.expand_less : Icons.expand_more,
-                    size: 16,
-                  ),
-                ],
+                        _showServer ? '收起服务器设置' : '服务器：$_hostLabel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.slate600,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      _showServer ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: AppColors.slate600,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-          if (_showServer) ...[
-            const SizedBox(height: 4),
-            TextField(
-              controller: _baseController,
-              enabled: !_busy,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: const InputDecoration(
-                labelText: '服务器地址',
-                hintText: 'https://wenheblue.cn',
-                prefixIcon: Icon(Icons.link_outlined, size: 20),
-                helperMaxLines: 3,
-                helperText: '建议使用 HTTPS，HTTP 将明文传输账号信息',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-                controller: _proxy,
-                enabled: !_busy,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                    labelText: 'HTTP 代理（选填）',
-                    helperMaxLines: 3,
-                    helperText: '主机:端口，留空直连。仅用于消息与文件。',
-                    prefixIcon: Icon(Icons.lan_outlined))),
-          ],
-          const SizedBox(height: 6),
-          const Text('还没有账号？请先在网站注册',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: AppColors.slate500)),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 280),
+            curve: const Cubic(0.32, 0.72, 0, 1),
+            child: !_showServer
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 4),
+                    child: Column(
+                      children: [
+                        TextField(
+                          controller: _baseController,
+                          enabled: !_busy,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          decoration: const InputDecoration(
+                            labelText: '服务器地址',
+                            hintText: 'https://wenheblue.cn',
+                            prefixIcon: Icon(Icons.link_outlined,
+                                size: 20, color: AppColors.slate500),
+                            helperText: '建议使用 HTTPS，HTTP 将明文传输账号信息',
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _proxy,
+                          enabled: !_busy,
+                          autocorrect: false,
+                          decoration: const InputDecoration(
+                            labelText: 'HTTP 代理（选填）',
+                            helperText: '主机:端口，留空直连。仅用于消息与文件。',
+                            prefixIcon: Icon(Icons.lan_outlined,
+                                size: 20, color: AppColors.slate500),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
         ],
       ),
     );

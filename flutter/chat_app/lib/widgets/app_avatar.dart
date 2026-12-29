@@ -25,6 +25,38 @@ class AppAvatar extends StatelessWidget {
     this.isGroup = false,
   });
 
+  static final RegExp _ossHost = RegExp(
+    r'^https://[a-z0-9-]+\.oss-cn-beijing\.aliyuncs\.com/[^?]+$',
+    caseSensitive: false,
+  );
+
+  /// 阿里云 OSS 头像自动请求 256px 缩略图，体积可由 700KB 降至 ~11KB。
+  static String thumbnailUrl(String rawUrl) {
+    final u = rawUrl.trim();
+    if (u.isEmpty) return '';
+    if (_ossHost.hasMatch(u)) {
+      return '$u?x-oss-process=image/resize,m_fill,w_256,h_256/quality,q_82';
+    }
+    return u;
+  }
+
+  /// 后台预热一批头像缩略图到 Flutter 内存图片缓存。
+  static void precacheAll(BuildContext context, Iterable<String?> urls) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cachePx = (52 * dpr).round().clamp(64, 256);
+    final seen = <String>{};
+    for (final raw in urls) {
+      final thumb = thumbnailUrl(raw ?? '');
+      if (thumb.isEmpty || !seen.add(thumb)) continue;
+      final provider = ResizeImage(
+        NetworkImage(thumb),
+        width: cachePx,
+        height: cachePx,
+      );
+      precacheImage(provider, context, onError: (_, __) {});
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(size * (isGroup ? 0.32 : 0.5));
@@ -40,6 +72,17 @@ class AppAvatar extends StatelessWidget {
             end: Alignment.bottomRight,
             colors: _tones[tone]),
         borderRadius: radius,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.36),
+          width: 0.7,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x1A0F1423),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
       ),
       alignment: Alignment.center,
       child: isGroup
@@ -60,8 +103,10 @@ class AppAvatar extends StatelessWidget {
             ),
     );
 
-    final url = imageUrl?.trim() ?? '';
+    final url = thumbnailUrl(imageUrl ?? '');
     if (url.isEmpty) return fallback;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cachePx = (size * dpr).round().clamp(64, 512);
 
     return ClipRRect(
       borderRadius: radius,
@@ -75,14 +120,12 @@ class AppAvatar extends StatelessWidget {
             Image.network(
               url,
               fit: BoxFit.cover,
+              gaplessPlayback: true,
+              cacheWidth: cachePx,
+              cacheHeight: cachePx,
               frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                if (wasSynchronouslyLoaded) return child;
-                return AnimatedOpacity(
-                  opacity: frame == null ? 0 : 1,
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOut,
-                  child: child,
-                );
+                if (wasSynchronouslyLoaded || frame != null) return child;
+                return const SizedBox.shrink();
               },
               errorBuilder: (_, __, ___) => const SizedBox.shrink(),
             ),
