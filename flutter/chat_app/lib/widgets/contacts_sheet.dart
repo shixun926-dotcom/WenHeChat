@@ -64,7 +64,8 @@ class _ContactsSheetState extends State<ContactsSheet> {
       if (!mounted || seq != _seq) return;
       setState(() {
         _contacts = items
-            .where((c) => widget.excludePid.isEmpty || c.pid != widget.excludePid)
+            .where(
+                (c) => widget.excludePid.isEmpty || c.pid != widget.excludePid)
             .toList();
         _loading = false;
         _searching = false;
@@ -101,99 +102,107 @@ class _ContactsSheetState extends State<ContactsSheet> {
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: AppSheet(
-        heightFactor: 0.82,
+        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0 ? 1 : 0.82,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 2, 20, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                widget.multi ? '新建群聊' : '发起单聊',
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.ink,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                widget.multi ? '填写群名称并选择成员，可多选' : '从网站注册用户中选择一位成员',
-                style: const TextStyle(fontSize: 12, color: AppColors.slate500),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: _search,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  hintText: '搜索账号或昵称',
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  suffixIcon: _searching
-                      ? const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+              Expanded(
+                child: CustomScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            widget.multi ? '新建群聊' : '发起单聊',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                            ),
                           ),
-                        )
-                      : null,
+                          const SizedBox(height: 4),
+                          Text(
+                            widget.multi ? '填写群名称并选择成员，可多选' : '从网站注册用户中选择一位成员',
+                            style: const TextStyle(
+                                fontSize: 12, color: AppColors.slate500),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _search,
+                            textInputAction: TextInputAction.search,
+                            decoration: InputDecoration(
+                              hintText: '搜索账号或昵称',
+                              isDense: true,
+                              prefixIcon: const Icon(Icons.search, size: 20),
+                              suffixIcon: _searching
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(12),
+                                      child: SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                          if (widget.multi) ...[
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _name,
+                              maxLength: 80,
+                              textInputAction: TextInputAction.done,
+                              decoration: const InputDecoration(
+                                labelText: '群名称',
+                                helperText: '为群聊起一个容易识别的名字',
+                                counterText: '',
+                                isDense: true,
+                                prefixIcon: Icon(Icons.edit_outlined, size: 20),
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              const Text(
+                                '成员',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.slate600,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '共 ${_contacts.length} 位',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppColors.slate500,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ),
+                    ),
+                    _buildList(),
+                  ],
                 ),
               ),
               if (widget.multi) ...[
                 const SizedBox(height: 10),
-                TextField(
-                  controller: _name,
-                  maxLength: 80,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    labelText: '群名称',
-                    helperText: '为群聊起一个容易识别的名字',
-                    counterText: '',
-                    isDense: true,
-                    prefixIcon: Icon(Icons.edit_outlined, size: 20),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Text(
-                    '成员',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.slate600,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '共 ${_contacts.length} 位',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: AppColors.slate500,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Expanded(child: _buildList()),
-              if (widget.multi) ...[
-                const SizedBox(height: 10),
-                Text(
-                  _selected.isEmpty
-                      ? '请至少选择一位成员'
-                      : '已选择 ${_selected.length} 位成员',
-                  style: const TextStyle(fontSize: 12, color: AppColors.slate500),
-                ),
-                const SizedBox(height: 8),
                 FilledButton(
                   onPressed: _canCreateGroup ? _confirmGroup : null,
                   child: Text(
-                    _selected.isEmpty
-                        ? '创建群聊'
-                        : '创建群聊（${_selected.length}）',
+                    _selected.isEmpty ? '创建群聊' : '创建群聊（${_selected.length}）',
                   ),
                 ),
               ],
@@ -206,24 +215,25 @@ class _ContactsSheetState extends State<ContactsSheet> {
 
   Widget _buildList() {
     if (_loading) {
-      return const Center(
+      return const SliverToBoxAdapter(
+          child: Center(
         child: SizedBox(
           width: 22,
           height: 22,
           child: CircularProgressIndicator(strokeWidth: 2.4),
         ),
-      );
+      ));
     }
     if (_contacts.isEmpty) {
-      return const Center(
+      return const SliverToBoxAdapter(
+          child: Center(
         child: Text(
           '没有匹配的联系人',
           style: TextStyle(fontSize: 13, color: AppColors.slate500),
         ),
-      );
+      ));
     }
-    return ListView.builder(
-      padding: EdgeInsets.zero,
+    return SliverList.builder(
       itemCount: _contacts.length,
       itemBuilder: (context, index) => _buildContactTile(_contacts[index]),
     );
@@ -236,11 +246,8 @@ class _ContactsSheetState extends State<ContactsSheet> {
       duration: const Duration(milliseconds: 140),
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: selected ? AppColors.slate50 : AppColors.card,
+        color: selected ? AppColors.tint : AppColors.card,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: selected ? AppColors.slate300 : AppColors.line,
-        ),
       ),
       child: Material(
         color: Colors.transparent,
@@ -264,7 +271,7 @@ class _ContactsSheetState extends State<ContactsSheet> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 15,
                           fontWeight:
                               selected ? FontWeight.w700 : FontWeight.w600,
                           color: AppColors.ink,

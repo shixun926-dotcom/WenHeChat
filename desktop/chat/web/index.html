@@ -8,52 +8,81 @@
 <title>WenHeChat</title>
 </head>
 <body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="composeIcon" viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6"/><path d="m10 11 8.6-8.6a2.1 2.1 0 0 1 3 3L13 14l-4 1z"/></symbol>
+  <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.2"/><path d="M16 16l5 5"/></symbol>
+  <symbol id="settingsIcon" viewBox="0 0 24 24"><path d="m9.5 4 .6-2h3.8l.6 2 2.3 1.3 2.1-.5 1.9 3.4-1.5 1.6v4.4l1.5 1.6-1.9 3.4-2.1-.5-2.3 1.3-.6 2h-3.8l-.6-2-2.3-1.3-2.1.5-1.9-3.4 1.5-1.6V9.8L3.2 8.2l1.9-3.4 2.1.5z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  <symbol id="audioIcon" viewBox="0 0 24 24"><path d="M4.4 3.1c1.1-.9 2.3-1.1 3 .1l2.2 4.3c.5 1-.1 1.7-1 2.5l-.7.7c1.2 2.4 3 4.2 5.4 5.4l.7-.7c.8-.9 1.5-1.5 2.5-1l4.3 2.2c1.2.7 1 1.9.1 3-1.1 1.6-2.8 2.2-4.7 1.6C10.4 19.6 4.4 13.6 2.8 7.8 2.2 5.9 2.8 4.2 4.4 3.1Z"/></symbol>
+  <symbol id="videoIcon" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3.5"/><path d="m16 10 5-3.5q1-.7 1 .5v10q0 1.2-1 .5L16 14"/></symbol>
+  <symbol id="clipIcon" viewBox="0 0 24 24"><path d="M20.5 11.2 12 19.7a6.2 6.2 0 0 1-8.8-8.8l7.6-7.6a4.3 4.3 0 1 1 6.1 6.1L9.5 16.8a2.3 2.3 0 1 1-3.3-3.3l7-7"/></symbol>
+  <symbol id="imageIcon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="4"/><circle cx="8" cy="9" r="1.7"/><path d="m3 19 5-5 3 3 6-7 5 5"/></symbol>
+  <symbol id="arrowIcon" viewBox="0 0 24 24"><path stroke-width="2.6" d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="groupIcon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.6"/><path d="M2 20c0-7.5 14-7.5 14 0M16 5a3.4 3.4 0 0 1 0 6.5m1 3c3 .4 5 2 5 5"/></symbol>
+  <symbol id="fileIcon" viewBox="0 0 24 24"><path d="M14 2H6q-2 0-2 2v16q0 2 2 2h12q2 0 2-2V8zM14 2v6h6M8 12h8m-8 4h5"/></symbol>
+  <symbol id="eyeIcon" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
 <main id="welcome">
 <section class="identity">
-<img class="logo" src="logo.png" alt="WenHeChat">
-<h1>WenHeChat</h1><p>与同事和客户保持联系</p>
-<svg class="art" viewBox="0 0 360 185" aria-hidden="true">
-<g fill="none" stroke="rgba(255,255,255,.16)" stroke-width="1.4"><path d="M0 122Q100 194 195 85T360 60" stroke-dasharray="4 7"/><circle cx="185" cy="100" r="76" opacity=".5"/><ellipse cx="185" cy="100" rx="120" ry="38" transform="rotate(-24 185 100)" opacity=".55"/></g>
-<g fill="#cbd5e1" opacity=".75"><circle cx="79" cy="139" r="5"/><circle cx="255" cy="71" r="3.5"/><circle cx="137" cy="41" r="2.5"/></g>
-<path d="M120 88L242 47 188 148 175 107Z" fill="#f8fafc"/><path d="M175 107L242 47 158 101 155 128Z" fill="#94a3b8"/><path d="M155 128L175 107 179 118Z" fill="#475569"/></svg>
-<small>WenHeChat &nbsp; / &nbsp; WINDOWS &nbsp; 0.3.3</small>
+<img class="logo" src="logo.png" alt="">
+<h1>WenHeChat</h1><p>使用网站账号登录，同步手机和电脑上的消息</p>
 </section>
 <form id="login">
-<h2>账号登录</h2><p class="muted">使用已有的网站账号</p>
-<label>手机号或邮箱<input id="account" autocomplete="username" required autofocus></label>
-<label>密码<input id="password" type="password" autocomplete="current-password" required></label>
+<input id="account" placeholder="手机号或邮箱" aria-label="手机号或邮箱" autocomplete="username" required autofocus>
+<div class="password">
+<input id="password" placeholder="密码" aria-label="密码" type="password" autocomplete="current-password" required>
+<button id="reveal" type="button" class="icon" title="显示密码" aria-label="显示密码" aria-pressed="false"><svg><use href="#eyeIcon"/></svg></button>
+</div>
 <button class="primary full" id="submit">登录</button>
 <details><summary>服务器与代理设置</summary>
 <label>服务器地址<input type="url" id="server" value="https://wenheblue.cn" required></label>
 <label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空使用系统代理"></label>
 <button id="applyProxy" type="button">应用代理并重新加载</button></details>
 </form>
+<small>Windows · v0.3.4</small>
 </main>
 <main id="app" hidden>
 <aside>
-<header><img class="smallLogo" src="logo.png" alt="WenHeChat"><div class="grow"><strong id="me"></strong><small id="status">连接中</small></div>
-<button id="settingsBtn" title="个人与系统设置">设置</button></header>
-<div class="search"><input type="search" id="search" placeholder="搜索会话、成员或最近消息"><button id="add" title="发起会话">＋</button></div>
-<div id="rooms"></div>
+<header><h1 class="grow">消息</h1>
+<button id="add" class="icon" title="新建会话" aria-label="新建会话"><svg><use href="#composeIcon"/></svg></button></header>
+<div class="search"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
+<input type="search" id="search" placeholder="搜索会话、成员或消息" aria-label="搜索会话、成员或最近消息"></div>
+<div id="rooms" aria-label="会话列表"></div>
+<div class="profile"><img class="smallLogo" src="logo.png" alt="WenHeChat"><div class="grow"><strong id="me"></strong><small id="status" role="status">连接中</small></div>
+<button id="settingsBtn" class="icon" title="个人与系统设置" aria-label="个人与系统设置"><svg><use href="#settingsIcon"/></svg></button></div>
 </aside>
-<section class="empty" id="empty"><img class="logo" src="logo.png" alt="WenHeChat"><h2>开始一段对话</h2><p>选择左侧会话，或通过联系人发起单聊和群聊。</p><button class="primary" id="start">新建会话</button></section>
+<section class="empty" id="empty">
+<svg viewBox="0 0 116 94" aria-hidden="true">
+  <defs><linearGradient id="chatBlue" x2="0" y2="1"><stop stop-color="#67baff"/><stop offset="1" stop-color="#0971e9"/></linearGradient></defs>
+  <path fill="#e3e9f4" d="M76 25a38 31 0 1 0 10 61q10 6 23 6-8-6-9-12A38 31 0 0 0 76 25"/>
+  <path fill="url(#chatBlue)" stroke="white" stroke-width="3" d="M46 2a44 36 0 1 1-12 71Q23 80 8 80q9-7 10-14A44 36 0 0 1 46 2Z"/>
+  <g fill="white"><circle cx="29" cy="38" r="5"/><circle cx="46" cy="38" r="5"/><circle cx="63" cy="38" r="5"/></g>
+</svg>
+<h2>开始一段对话</h2><p>选择左侧会话，或发起新的单聊和群聊</p><button class="primary" id="start">新建会话</button></section>
 <section id="thread" hidden>
-<header><div class="grow"><strong id="roomName"></strong><small id="members"></small></div>
-<button id="audio">语音通话</button><button id="video">视频通话</button></header>
-<div id="history"><button id="older">加载更早的消息</button><div id="messages"></div></div>
-<button id="latest" hidden>回到最新消息 ↓</button>
+<header><div id="roomAvatar"></div><div class="grow"><strong id="roomName"></strong><small id="members"></small></div>
+<button id="audio" class="icon" title="语音通话" aria-label="语音通话"><svg><use href="#audioIcon"/></svg></button>
+<button id="video" class="icon" title="视频通话" aria-label="视频通话"><svg><use href="#videoIcon"/></svg></button></header>
+<div class="timeline">
+<div id="history" tabindex="0" aria-label="聊天记录"><button id="older">加载更早的消息</button><div id="messages"></div></div>
+<button id="latest" hidden title="回到最新消息" aria-label="回到最新消息" class="icon"><svg><use href="#arrowIcon"/></svg></button>
+</div>
 <footer>
-<div class="row"><button id="attach">＋ 文件</button><button id="photo">图片</button><small id="transfer"></small></div>
+<small id="transfer" role="status"></small>
+<div class="composer">
+<button id="attach" class="icon" title="发送文件（最大 20 MB）" aria-label="发送文件"><svg><use href="#clipIcon"/></svg></button>
+<button id="photo" class="icon" title="发送图片" aria-label="发送图片"><svg><use href="#imageIcon"/></svg></button>
 <input hidden type="file" id="file">
-<textarea id="text" maxlength="2000" placeholder="输入消息…" rows="3"></textarea>
-<div class="row"><small class="grow">Enter 发送　Shift + Enter 换行</small><button id="send" class="primary">发送</button></div>
+<div class="inputBox grow">
+<textarea id="text" maxlength="2000" placeholder="输入消息" aria-label="输入消息" title="Enter 发送，Shift + Enter 换行" rows="1"></textarea>
+<button id="send" class="icon primary" title="发送 (Enter)" aria-label="发送" disabled><svg><use href="#arrowIcon"/></svg></button>
+</div></div>
 </footer>
 </section>
 </main>
 <dialog id="contacts"><header><h2 class="grow">新建会话</h2><button data-close>关闭</button></header>
-<input id="person" type="search" placeholder="搜索昵称或账号">
+<input id="person" type="search" placeholder="搜索昵称或账号" aria-label="搜索昵称或账号">
 <div id="choices"></div>
-<small id="picked"></small><input id="group" maxlength="80" placeholder="群聊名称（选中多人时必填）">
+<small id="picked"></small><input id="group" maxlength="80" placeholder="群聊名称（选中多人时必填）" aria-label="群聊名称">
 <button id="create" class="primary full">开始聊天</button></dialog>
 <dialog id="settings"><header><h2 class="grow">个人与系统设置</h2><button data-close>关闭</button></header>
 <label>网站昵称<input id="nickname" minlength="2" maxlength="20"></label>

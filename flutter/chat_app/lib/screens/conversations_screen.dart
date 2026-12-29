@@ -22,7 +22,10 @@ import 'settings_screen.dart';
 class ConversationsScreen extends StatefulWidget {
   final AuthStore store;
 
-  const ConversationsScreen({super.key, required this.store});
+  final ChatSocket Function(AuthStore store)? createSocket;
+
+  const ConversationsScreen(
+      {super.key, required this.store, this.createSocket});
 
   @override
   State<ConversationsScreen> createState() => _ConversationsScreenState();
@@ -48,7 +51,6 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   bool _refreshAgain = false;
   int? _openId;
   bool _leaving = false;
-  bool _searchOpen = false;
   String _query = '';
   String _status = 'connecting';
 
@@ -56,8 +58,10 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    api = ApiClient(baseUrl: widget.store.baseUrl, store: widget.store);
-    socket = ChatSocket(api: api);
+    socket = widget.createSocket?.call(widget.store) ??
+        ChatSocket(
+            api: ApiClient(baseUrl: widget.store.baseUrl, store: widget.store));
+    api = socket.api;
     _status = socket.lastStatus;
     if ((Platform.isAndroid || Platform.isIOS) && widget.store.alerts) {
       ChatSocket.device.invokeMethod('notifications', true);
@@ -280,6 +284,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   }
 
   Future<void> _open(Conversation conversation) async {
+    FocusScope.of(context).unfocus();
     _openId = conversation.id;
     if (Platform.isIOS) {
       unawaited(ChatSocket.device
@@ -303,11 +308,13 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   }
 
   Future<void> _showNewChatSheet() async {
+    FocusScope.of(context).unfocus();
     final action = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
         top: false,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -407,153 +414,126 @@ class _ConversationsScreenState extends State<ConversationsScreen>
 
   bool get _online => _status == 'connected';
 
-  void _toggleSearch() {
-    setState(() {
-      _searchOpen = !_searchOpen;
-      if (!_searchOpen) {
-        _searchController.clear();
-        _query = '';
-      }
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final items = _filtered;
     return Scaffold(
+      backgroundColor: AppColors.card,
       appBar: AppBar(
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(1),
-          child: Divider(height: 1, thickness: 1, color: AppColors.line2),
-        ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
+        centerTitle: false,
+        titleSpacing: 20,
+        toolbarHeight: 68,
+        title: const Text('消息',
+            style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
+        actions: [
+          _buildStatus(),
+          PopupMenuButton<String>(
+            tooltip: '更多选项',
+            icon: const Icon(Icons.more_horiz_rounded),
+            onSelected: (action) async {
+              if (action == 'logout') return _confirmLogout();
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => SettingsScreen(api: api, socket: socket),
+              ));
+              if (mounted) _load();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'settings', child: Text('个人与系统设置')),
+              PopupMenuItem(
+                  value: 'logout',
+                  child: Text('退出登录',
+                      style: TextStyle(color: AppColors.critText))),
+            ],
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit_square, size: 23),
+            onPressed: _showNewChatSheet,
+            tooltip: '开始新对话',
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: Column(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(7),
-              child: Image.asset(
-                'assets/logo.png',
-                width: 26,
-                height: 26,
-                fit: BoxFit.cover,
-              ),
+            _buildSearchBar(),
+            Expanded(
+              child: _loading
+                  ? const _ConversationSkeleton()
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: items.isEmpty
+                          ? _buildEmptyArea()
+                          : ListView.separated(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              padding: const EdgeInsets.only(bottom: 20),
+                              itemCount: items.length,
+                              separatorBuilder: (_, __) =>
+                                  const Divider(indent: 82),
+                              itemBuilder: (_, index) =>
+                                  _buildConversationTile(items[index]),
+                            ),
+                    ),
             ),
-            const SizedBox(width: 8),
-            const Text('WenHeChat', style: TextStyle(fontSize: 17)),
           ],
         ),
-        titleSpacing: 12,
-        actions: [
-          _buildStatusPill(),
-          IconButton(
-            icon: Icon(_searchOpen ? Icons.search_off : Icons.search),
-            onPressed: _toggleSearch,
-            tooltip: _searchOpen ? '关闭搜索' : '搜索会话',
-          ),
-          PopupMenuButton<String>(
-              tooltip: '更多选项',
-              onSelected: (action) async {
-                if (action == 'logout') return _confirmLogout();
-                await Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => SettingsScreen(api: api, socket: socket)));
-                if (mounted) _load();
-              },
-              itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'settings', child: Text('个人与系统设置')),
-                    PopupMenuItem(value: 'logout', child: Text('退出登录')),
-                  ]),
-          const SizedBox(width: 4),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _showNewChatSheet,
-        tooltip: '开始新对话',
-        child: const Icon(Icons.edit_outlined, size: 22),
-      ),
-      body: Column(
-        children: [
-          if (_searchOpen) _buildSearchBar(),
-          Expanded(
-            child: _loading
-                ? const _ConversationSkeleton()
-                : RefreshIndicator(
-                    onRefresh: _load,
-                    color: AppColors.slate600,
-                    backgroundColor: AppColors.card,
-                    child: items.isEmpty
-                        ? _buildEmptyArea()
-                        : ListView.separated(
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-                            itemCount: items.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: 8),
-                            itemBuilder: (context, index) =>
-                                _buildConversationCard(items[index]),
-                          ),
-                  ),
-          ),
-        ],
       ),
     );
   }
 
   Widget _buildSearchBar() {
-    return Container(
-      color: AppColors.card,
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(13),
+      borderSide: BorderSide.none,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: TextField(
         controller: _searchController,
-        autofocus: true,
         textInputAction: TextInputAction.search,
         decoration: InputDecoration(
-          hintText: '搜索会话名称、成员或消息',
+          hintText: '搜索会话、成员或消息',
+          fillColor: AppColors.fill,
+          border: border,
+          enabledBorder: border,
+          focusedBorder: border,
           isDense: true,
-          fillColor: AppColors.slate50,
-          prefixIcon: const Icon(Icons.search, size: 20),
+          contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          prefixIconConstraints:
+              const BoxConstraints(minWidth: 40, minHeight: 42),
+          prefixIcon: const Icon(Icons.search_rounded,
+              size: 22, color: AppColors.slate500),
+          suffixIconConstraints: const BoxConstraints(maxHeight: 42),
           suffixIcon: _searchController.text.isEmpty
               ? null
               : IconButton(
-                  icon: const Icon(Icons.close, size: 18),
-                  tooltip: '清空',
-                  onPressed: () => _searchController.clear(),
+                  icon: const Icon(Icons.cancel,
+                      size: 19, color: AppColors.slate500),
+                  tooltip: '清空搜索',
+                  onPressed: _searchController.clear,
                 ),
         ),
       ),
     );
   }
 
-  Widget _buildStatusPill() {
+  Widget _buildStatus() {
     return InkWell(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(22),
       onTap: _online ? null : () => socket.ensureConnected(),
-      child: Container(
-        margin: const EdgeInsets.only(right: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: AppColors.slate100,
-          borderRadius: BorderRadius.circular(20),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: _online ? AppColors.ok : AppColors.warn,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 6),
+            Icon(Icons.circle,
+                size: 8, color: _online ? AppColors.ok : AppColors.warn),
+            const SizedBox(width: 5),
             Text(
               _online ? '在线' : '重连中',
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                color: AppColors.slate700,
-              ),
+              style: const TextStyle(fontSize: 12, color: AppColors.slate500),
             ),
           ],
         ),
@@ -571,7 +551,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           AppEmptyState(
             icon: Icons.search_off,
             title: '没有匹配的会话',
-            description: '换个关键词试试，或关闭搜索查看全部会话。',
+            description: '换个关键词试试，或清空搜索查看全部会话。',
           ),
         ],
       );
@@ -616,122 +596,92 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     );
   }
 
-  Widget _buildConversationCard(Conversation item) {
-    final hasUnread = item.unread > 0;
-    final time =
-        item.lastMessageAt == null ? '' : Fmt.listTime(item.lastMessageAt!);
-    final rawPreview = (item.lastMessage ?? '').trim();
-    final preview = rawPreview.isEmpty ? '暂无消息' : rawPreview;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: AppColors.cardShadow,
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => _open(item),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                AppAvatar(
-                  name: item.displayName,
-                  imageUrl: item.avatarUrl,
-                  size: 48,
-                  isGroup: item.type == 'group',
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildConversationTile(Conversation item) {
+    final unread = item.unread;
+    final preview = item.lastMessage?.trim() ?? '';
+    return InkWell(
+      onTap: () => _open(item),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+        child: Row(
+          children: [
+            AppAvatar(
+              name: item.displayName,
+              imageUrl: item.avatarUrl,
+              size: 52,
+              isGroup: item.type == 'group',
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                children: [
+                  Row(
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              item.displayName.isEmpty
-                                  ? '未命名会话'
-                                  : item.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: hasUnread
-                                    ? FontWeight.w700
-                                    : FontWeight.w600,
-                                color: AppColors.ink,
-                              ),
-                            ),
+                      Expanded(
+                        child: Text(
+                          item.displayName.isEmpty ? '未命名会话' : item.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight:
+                                unread > 0 ? FontWeight.w700 : FontWeight.w600,
+                            color: AppColors.ink,
                           ),
-                          if (time.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: Text(
-                                time,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.slate500,
-                                ),
-                              ),
-                            ),
-                        ],
+                        ),
                       ),
-                      const SizedBox(height: 5),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              preview,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: hasUnread
-                                    ? AppColors.slate700
-                                    : AppColors.slate500,
-                                fontWeight: hasUnread
-                                    ? FontWeight.w500
-                                    : FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                          if (hasUnread)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: Container(
-                                constraints: const BoxConstraints(minWidth: 20),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.slate100,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(color: AppColors.slate200),
-                                ),
-                                child: Text(
-                                  item.unread > 99 ? '99+' : '${item.unread}',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.slate900,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+                      if (item.lastMessageAt != null) ...[
+                        const SizedBox(width: 8),
+                        Text(Fmt.listTime(item.lastMessageAt!),
+                            style: const TextStyle(
+                                fontSize: 12, color: AppColors.slate500)),
+                      ],
                     ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          preview.isEmpty ? '暂无消息' : preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: unread > 0
+                                ? AppColors.ink2
+                                : AppColors.slate500,
+                          ),
+                        ),
+                      ),
+                      if (unread > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          constraints: const BoxConstraints(minWidth: 21),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            unread > 99 ? '99+' : '$unread',
+                            semanticsLabel: '$unread 条未读消息',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                fontSize: 12,
+                                height: 1.42,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -776,21 +726,16 @@ class _ConversationSkeletonState extends State<_ConversationSkeleton>
           opacity: opacity,
           child: ListView.separated(
             physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+            padding: const EdgeInsets.symmetric(horizontal: 18),
             itemCount: 6,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (_, __) => Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.card,
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: AppColors.cardShadow,
-              ),
+            separatorBuilder: (_, __) => const Divider(indent: 64),
+            itemBuilder: (_, __) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 13),
               child: Row(
                 children: [
                   Container(
-                    width: 48,
-                    height: 48,
+                    width: 52,
+                    height: 52,
                     decoration: const BoxDecoration(
                       color: AppColors.slate200,
                       shape: BoxShape.circle,

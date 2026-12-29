@@ -50,10 +50,10 @@ class ActionTile extends StatelessWidget {
                 width: 42,
                 height: 42,
                 decoration: BoxDecoration(
-                  color: AppColors.slate100,
+                  color: AppColors.tint,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, size: 21, color: AppColors.slate600),
+                child: Icon(icon, size: 21, color: AppColors.primary),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -63,7 +63,7 @@ class ActionTile extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 14,
+                        fontSize: 16,
                         fontWeight: FontWeight.w600,
                         color: AppColors.ink,
                       ),

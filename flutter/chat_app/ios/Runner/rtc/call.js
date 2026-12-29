@@ -2,6 +2,7 @@
 // Shared WebRTC media layer for Windows iframe, Android WebView, and iOS WKWebView.
 // Native hosts carry signaling only and never inject a site token here.
 const el = id => document.getElementById(id);
+const label = id => el(id).querySelector('span');
 const android = window.AndroidCall;
 const ios = window.webkit?.messageHandlers?.iOSCall;
 const isMobile = Boolean(android || ios);
@@ -183,7 +184,7 @@ function updateMirror() {
 function updateSpeakerButton() {
   if (!isMobile) return;
   el('speaker').hidden = false;
-  el('speaker').textContent = speakerOn ? '免提中' : '扬声器';
+  label('speaker').textContent = speakerOn ? '免提中' : '扬声器';
   el('speaker').classList.toggle('active', speakerOn);
 }
 
@@ -217,6 +218,7 @@ async function prepare() {
   updateSpeakerButton();
   el('mute').hidden = false;
   if (gotVideo) {
+    el('avatar').hidden = true;
     el('camera').hidden = el('local').hidden = false;
     el('local').srcObject = stream;
     updateMirror();
@@ -319,7 +321,7 @@ function setMuted(muted) {
   const track = stream?.getAudioTracks?.()[0];
   if (!track) return;
   track.enabled = !muted;
-  el('mute').textContent = track.enabled ? '静音' : '解除静音';
+  label('mute').textContent = track.enabled ? '静音' : '解除静音';
   el('mute').classList.toggle('active', !track.enabled);
 }
 
@@ -329,15 +331,16 @@ async function receive(data) {
     config = data;
     el('mode').textContent = data.video ? '视频通话' : '语音通话';
     el('name').textContent = data.name || '联系人';
+    el('avatar').textContent = Array.from(el('name').textContent.trim())[0] || '?';
     timer = setTimeout(() => finish('呼叫超时'), 55000);
     if (data.incoming) {
       if (data.autoAccept) {
-        el('end').textContent = '挂断';
+        label('end').textContent = '挂断';
         await prepare();
       } else {
         state('邀请你通话');
         el('accept').hidden = false;
-        el('end').textContent = '拒绝';
+        label('end').textContent = '拒绝';
       }
     } else {
       await prepare();
@@ -377,7 +380,7 @@ if (!android && !ios) {
 }
 
 el('accept').onclick = () => {
-  el('end').textContent = '挂断';
+  label('end').textContent = '挂断';
   prepare().catch(failed);
 };
 el('end').onclick = () => finish('通话已结束');
@@ -393,7 +396,7 @@ el('camera').onclick = () => {
   const track = stream?.getVideoTracks?.()[0];
   if (!track) return;
   track.enabled = !track.enabled;
-  el('camera').textContent = track.enabled ? '关摄像头' : '开摄像头';
+  label('camera').textContent = track.enabled ? '关摄像头' : '开摄像头';
   el('camera').classList.toggle('active', !track.enabled);
 };
 el('flip').onclick = () => flipCamera();

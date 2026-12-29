@@ -22,13 +22,6 @@ void hapticLight() {
   HapticFeedback.lightImpact();
 }
 
-/// 深色头图页（登录页）需要浅色状态栏图标，其余页面保持默认深色图标。
-const SystemUiOverlayStyle lightStatusBarStyle = SystemUiOverlayStyle(
-  statusBarColor: Colors.transparent,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
-);
-
 /// 标准底部弹层容器：白色表面 + 顶部圆角 + 拖拽指示条。
 class AppSheet extends StatelessWidget {
   final Widget child;
@@ -45,7 +38,7 @@ class AppSheet extends StatelessWidget {
       height: height,
       decoration: const BoxDecoration(
         color: AppColors.card,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         boxShadow: [
           BoxShadow(
             color: AppColors.shadowColor3,

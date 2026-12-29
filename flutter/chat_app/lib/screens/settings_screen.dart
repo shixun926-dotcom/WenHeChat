@@ -134,8 +134,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.card,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: AppColors.cardShadow,
+        borderRadius: BorderRadius.circular(19),
       ),
       child: child,
     );
@@ -160,6 +159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('个人与系统设置'),
+        centerTitle: true,
         bottom: const PreferredSize(
           preferredSize: Size.fromHeight(1),
           child: Divider(height: 1, thickness: 1, color: AppColors.line2),
@@ -183,11 +183,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             width: 40,
                             height: 40,
                             decoration: BoxDecoration(
-                              color: AppColors.slate100,
+                              color: AppColors.tint,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Icon(Icons.person_outline,
-                                size: 20, color: AppColors.slate600),
+                                size: 20, color: AppColors.primary),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -222,6 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         maxLength: 20,
                         decoration: const InputDecoration(
                           labelText: '网站昵称',
+                          helperMaxLines: 3,
                           helperText: '修改后同步到网站和聊天，历史消息保留原昵称',
                         ),
                       ),
@@ -238,7 +239,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           contentPadding: EdgeInsets.zero,
                           title: const Text('新消息通知',
                               style: TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.w500)),
+                                  fontSize: 15, fontWeight: FontWeight.w500)),
                           subtitle: Text(Platform.isIOS
                               ? '通过 APNs 系统推送提醒，通知不显示正文'
                               : '后台定期检查未读消息，通知不显示正文'),
@@ -254,21 +255,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: AppColors.slate100,
+                            color: AppColors.tint,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Icon(Icons.system_update_outlined,
-                              size: 19, color: AppColors.slate600),
+                              size: 19, color: AppColors.primary),
                         ),
                         title: const Text('检查更新',
                             style: TextStyle(
-                                fontSize: 14, fontWeight: FontWeight.w500)),
+                                fontSize: 15, fontWeight: FontWeight.w500)),
                         subtitle: const Text('获取最新客户端并校验安装'),
                         trailing: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 9, vertical: 4),
                           decoration: BoxDecoration(
-                            color: AppColors.slate100,
+                            color: AppColors.tint,
                             borderRadius: BorderRadius.circular(99),
                           ),
                           child: const Text(
@@ -296,15 +297,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: AppColors.slate100,
+                            color: AppColors.tint,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Icon(Icons.dns_outlined,
-                              size: 19, color: AppColors.slate600),
+                              size: 19, color: AppColors.primary),
                         ),
                         title: Text(widget.api.baseUrl,
                             style: const TextStyle(
-                                fontSize: 14, fontWeight: FontWeight.w500)),
+                                fontSize: 15, fontWeight: FontWeight.w500)),
                         subtitle: const Text('退出登录后可切换服务器'),
                       ),
                       const SizedBox(height: 12),
@@ -314,6 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         decoration: const InputDecoration(
                           labelText: 'HTTP 代理',
                           hintText: 'proxy.example.com:8080',
+                          helperMaxLines: 3,
                           helperText: '留空直连，适用于消息、文件和通话信令',
                         ),
                       ),
@@ -339,11 +341,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         width: 38,
                         height: 38,
                         decoration: BoxDecoration(
-                          color: AppColors.slate100,
+                          color: AppColors.tint,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: const Icon(Icons.admin_panel_settings_outlined,
-                            size: 19, color: AppColors.slate600),
+                            size: 19, color: AppColors.primary),
                       ),
                       onExpansionChanged: (open) {
                         if (!open) {
@@ -360,6 +362,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onChanged: (_) => setState(() => allowed = null),
                           decoration: const InputDecoration(
                             labelText: '管理员令牌',
+                            helperMaxLines: 3,
                             helperText: '仅用于本次管理，不在设备保存',
                           ),
                         ),

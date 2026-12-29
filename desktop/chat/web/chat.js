@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.3.3';
-const APP_BUILD = 6;
+const APP_VERSION = '0.3.4';
+const APP_BUILD = 7;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -14,6 +14,34 @@ function node(tag, text, className) {
   const el = document.createElement(tag);
   if (text != null) el.textContent = text;
   if (className) el.className = className;
+  return el;
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns,'svg');
+  const use = document.createElementNS(ns,'use');
+  use.setAttribute('href','#' + name + 'Icon');
+  svg.setAttribute('aria-hidden','true');
+  svg.append(use);
+  return svg;
+}
+const initials = new Intl.Segmenter('zh', { granularity:'grapheme' });
+function avatar(name, url, group = false) {
+  const label = name?.trim() || '?';
+  // 与移动端使用相同的 Unicode 码点计算，保证联系人跨端颜色一致。
+  let tone = 0;
+  for (const c of label) tone = (tone * 31 + c.codePointAt(0)) % 6;
+  const el = node('span',null,'avatar tone' + tone + (group ? ' group' : ''));
+  el.setAttribute('aria-hidden','true');
+  el.append(group ? icon('group') : initials.segment(label).containing(0).segment);
+  if (/^https:\/\//i.test(url)) {
+    const img = node('img');
+    img.alt = '';
+    img.referrerPolicy = 'no-referrer';
+    img.onerror = () => img.remove();
+    img.src = url;
+    el.append(img);
+  }
   return el;
 }
 function toast(message, duration = 3400) {
@@ -53,10 +81,16 @@ function time(date, short = false) {
   if (!date) return '';
   const d = new Date(date);
   if (!Number.isFinite(+d)) return '';
-  const today = d.toDateString() === new Date().toDateString();
-  const day = d.toLocaleDateString('zh-CN');
+  const now = new Date();
+  const day = dt => Date.UTC(dt.getFullYear(),dt.getMonth(),dt.getDate());
+  const gap = (day(now) - day(d)) / 86400000;
   const clock = d.toLocaleTimeString('zh-CN',{hour:'2-digit', minute:'2-digit',hour12:false});
-  return today ? clock : short ? day : day + ' ' + clock;
+  if (!gap) return short ? clock : '今天 ' + clock;
+  if (gap === 1) return short ? '昨天' : '昨天 ' + clock;
+  if (short && gap > 1 && gap < 7) return '星期' + '日一二三四五六'[d.getDay()];
+  const label = d.getFullYear() === now.getFullYear() ?
+    (d.getMonth()+1) + '月' + d.getDate() + '日' : d.toLocaleDateString('zh-CN');
+  return short ? label : label + ' ' + clock;
 }
 async function api(path, body, options = {}) {
   const { method = body ? 'POST' : 'GET', admin, binary } = options;
@@ -99,6 +133,12 @@ $('server').value = localStorage.server || 'https://wenheblue.cn';
 $('account').value = localStorage.account || '';
 $('proxy').value = window.chatProxy || '';
 $('alerts').checked = localStorage.alerts !== 'off';
+function revealPassword(visible) {
+  $('password').type = visible ? 'text' : 'password';
+  $('reveal').setAttribute('aria-pressed', String(visible));
+  $('reveal').title = visible ? '隐藏密码' : '显示密码';
+}
+click('reveal', () => revealPassword($('password').type === 'password'));
 click('applyProxy', () => {
   const value = $('proxy').value.trim();
   if (value && (!/^[a-z0-9.-]+:[0-9]{1,5}$/i.test(value) || +value.split(':')[1] < 1 || +value.split(':')[1] > 65535))
@@ -126,6 +166,7 @@ $('login').onsubmit = handle(async e => {
     localStorage.account = account;
     localStorage.server = server;
     $('password').value = '';
+    revealPassword(false);
     $('me').textContent = user.nickname;
     $('welcome').hidden = true;
     $('app').hidden = false;
@@ -232,14 +273,23 @@ function renderRooms() {
     if (q && ![room.displayName, room.lastMessage, ...room.members.map(m=>m.name)]
       .some(v => v?.toLowerCase().includes(q))) continue;
     const name = room.displayName || '未命名会话';
-    const row = node('button',null,'room' + (current?.id === room.id ? ' selected' : ''));
+    const row = node('button',null,'room');
+    row.classList.toggle('unread',room.unread > 0);
+    if (current?.id === room.id) {
+      row.classList.add('selected');
+      row.setAttribute('aria-current','true');
+    }
     const info = node('div',null,'grow');
     info.append(node('strong',name),node('small',room.lastMessage || '暂无消息'));
-    const tail = node('div');
+    const tail = node('div',null,'tail');
     tail.append(node('time',time(room.lastMessageAt,true)));
-    if (room.unread) tail.append(node('span',Math.min(room.unread,99) + (room.unread>99?'+':''),'badge'));
+    if (room.unread) {
+      const badge = node('span',room.unread > 99 ? '99+' : room.unread,'badge');
+      badge.setAttribute('aria-label',room.unread + ' 条未读消息');
+      tail.append(badge);
+    }
     const group = room.type === 'group';
-    row.append(node('span',group ? '群' : Array.from(name)[0],group ? 'avatar group':'avatar'),info,tail);
+    row.append(avatar(room.displayName,room.avatarUrl,group),info,tail);
     row.onclick = handle(()=>openRoom(room));
     nodes.push(row);
   }
@@ -252,17 +302,19 @@ async function openRoom(room) {
   reading = 0;
   hasMore = false;
   $('text').value = drafts.get(room.id) || '';
-  $('roomName').textContent = room.displayName;
-  $('members').textContent = room.type === 'single' ? '单聊' :
+  $('roomName').textContent = room.displayName || '未命名会话';
+  $('roomAvatar').replaceChildren(avatar(room.displayName,room.avatarUrl,room.type === 'group'));
+  $('members').textContent = room.type === 'single' ? '' :
     room.members.length + ' 位成员 · ' + room.members.map(m=>m.name).join('、');
   $('members').title = $('members').textContent;
   $('video').hidden = $('audio').hidden = room.type !== 'single';
   $('empty').hidden = $('older').hidden = $('latest').hidden = true;
   $('thread').hidden = false;
+  updateComposer();
   $('messages').replaceChildren();
   entries.clear();
   renderRooms();
-  $('text').focus();
+  $('text').focus({preventScroll:true});
   await historyPage();
 }
 function bottom() {
@@ -309,7 +361,8 @@ async function historyPage(older = false) {
     for (const msg of page.messages) entries.set(msg.id,msg);
     if (older || !overlap || !page.hasMore) hasMore = page.hasMore;
     $('older').hidden = !hasMore;
-    $('messages').replaceChildren(...Array.from(entries.values()).sort((a,b)=>a.id-b.id).map(bubble));
+    $('messages').replaceChildren();
+    for (const msg of Array.from(entries.values()).sort((a,b)=>a.id-b.id)) renderMessage(msg);
     if (older) history.scrollTop = y + history.scrollHeight-height;
     else jump();
   } finally { if(seq === loadId) $('older').disabled = false; }
@@ -318,17 +371,36 @@ function append(msg) {
   if (current?.id !== msg.conversationId || entries.has(msg.id)) return;
   const follow = bottom() || msg.senderPid === user.pid;
   entries.set(msg.id,msg);
-  $('messages').append(bubble(msg));
+  renderMessage(msg);
   if (follow) jump();
   else $('latest').hidden = false;
 }
-function bubble(m) {
+function renderMessage(m) {
+  const list = $('messages');
+  const last = list.lastElementChild;
+  const prev = last && entries.get(Number(last.dataset.id));
+  const date = new Date(m.createdAt);
+  const before = new Date(prev?.createdAt);
+  const minutes = Math.floor((date - before) / 60000);
+  const divider = !prev || date.toDateString() !== before.toDateString() || minutes >= 5;
+  if (divider && m.createdAt) list.append(node('div',time(m.createdAt),'divider'));
+  const follow = !divider && prev.senderPid === m.senderPid && minutes <= 3;
+  if (follow) last.classList.add('continues');
   const mine = m.senderPid === user.pid;
   const row = node('div',null,mine ? 'entry mine':'entry');
-  row.append(node('div',(mine ? '我':m.senderName) + '　' + time(m.createdAt),'meta'));
+  row.dataset.id = m.id;
+  row.title = (mine ? '我' : m.senderName) + ' · ' + time(m.createdAt);
+  row.classList.toggle('follow',follow);
+  const cluster = node('div',null,'cluster');
+  if (!mine && current.type === 'group') {
+    row.append(follow ? node('span',null,'spacer') : avatar(m.senderName,m.senderAvatar));
+    if (!follow) cluster.append(node('div',m.senderName,'meta'));
+  }
   if (m.kind === 'file') {
-    const btn = node('button','↓  ' + m.content,'bubble');
-    btn.title = '另存为';
+    const btn = node('button',null,'bubble fileBubble');
+    const label = node('span',m.content);
+    label.append(node('small','另存为'));
+    btn.append(icon('file'),label,icon('arrow'));
     btn.onclick = handle(async () => {
       btn.disabled = true;
       try {
@@ -340,32 +412,51 @@ function bubble(m) {
         setTimeout(()=>URL.revokeObjectURL(link.href),60000);
       } finally { btn.disabled=false; }
     });
-    row.append(btn);
+    cluster.append(btn);
   } else if (m.kind === 'image' && /^https:\/\//.test(m.imageUrl)) {
-    const box = node('button',null,'bubble');
+    const box = node('button',null,'bubble picture');
     const img = node('img');
     img.alt = '图片';
     img.referrerPolicy = 'no-referrer';
     img.src = m.imageUrl;
     box.append(img);
     box.onclick = ()=> { $('image').src = img.src; $('viewer').showModal(); };
-    row.append(box);
-  } else row.append(node('div',m.content,'bubble'));
-  return row;
+    cluster.append(box);
+  } else cluster.append(node('div',m.content,'bubble'));
+  if (mine) cluster.append(node('small','已发送','meta sent'));
+  row.append(cluster);
+  list.append(row);
 }
+let sending = false;
+function updateComposer() {
+  const input = $('text');
+  const follow = bottom();
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 'px';
+  $('send').disabled = sending || !input.value.trim();
+  if (follow) $('history').scrollTop = $('history').scrollHeight;
+}
+$('text').oninput = updateComposer;
+window.addEventListener('resize', () => { if (current) updateComposer(); });
 click('send', async ()=>{
   const content = $('text').value.trim();
   if (!current || !content) return;
   const id = current.id;
   const original = $('text').value;
-  $('send').disabled = true;
+  sending = $('send').disabled = true;
   try {
     const msg = await chat('messages',{conversationId:id,kind:'text',content,clientMsgId:crypto.randomUUID()});
-    if (current?.id === id && $('text').value === original) $('text').value = '';
+    if (current?.id === id && $('text').value === original) {
+      $('text').value = '';
+      updateComposer();
+    }
     if (drafts.get(id) === original) drafts.delete(id);
     append(msg);
     await refresh();
-  } finally { $('send').disabled = false; }
+  } finally {
+    sending = false;
+    updateComposer();
+  }
 });
 $('text').onkeydown = e => {
   if (!e.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('send').click(); }
@@ -423,7 +514,7 @@ async function contacts() {
       else selected.delete(p.pid);
       selection();
     };
-    label.append(box,node('span',p.name));
+    label.append(avatar(p.name),node('span',p.name),box);
     return label;
   });
   $('choices').replaceChildren(...(choices.length ? choices : [node('p','未找到可用联系人','hint')]));

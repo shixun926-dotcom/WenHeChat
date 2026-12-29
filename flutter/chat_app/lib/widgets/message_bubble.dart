@@ -12,10 +12,11 @@ import 'app_avatar.dart';
 
 /// 单条消息气泡。
 ///
-/// 视觉规范：我的气泡用 slate-100，对方用白卡 + 阴影；语义色只落在状态圆点/图标上。
+/// 单聊在顶栏标识对方，群聊为同一人连续发言保留头像列。
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool mine;
+  final bool group;
   final bool showAvatar;
   final bool showName;
   final bool showTime;
@@ -27,6 +28,7 @@ class MessageBubble extends StatelessWidget {
     super.key,
     required this.message,
     required this.mine,
+    this.group = false,
     this.showAvatar = true,
     this.showName = false,
     this.showTime = true,
@@ -64,75 +66,78 @@ class MessageBubble extends StatelessWidget {
     final time = message.createdAt == null ? '' : Fmt.clock(message.createdAt!);
     final isImage = message.kind == 'image';
     final failed = message.state == MessageState.failed;
-    final bubbleColor = mine ? AppColors.slate100 : AppColors.card;
-
+    final foreground = mine ? AppColors.onPrimary : AppColors.ink;
+    final iconColor = mine ? AppColors.onPrimary : AppColors.primary;
     final radius = BorderRadius.only(
-      topLeft: const Radius.circular(16),
-      topRight: const Radius.circular(16),
-      bottomLeft: Radius.circular(mine ? 16 : (tail ? 4 : 16)),
-      bottomRight: Radius.circular(mine ? (tail ? 4 : 16) : 16),
+      topLeft: const Radius.circular(20),
+      topRight: const Radius.circular(20),
+      bottomLeft: Radius.circular(!mine && tail ? 6 : 20),
+      bottomRight: Radius.circular(mine && tail ? 6 : 20),
     );
-
-    final Widget content = message.kind == 'file'
-        ? Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.insert_drive_file_outlined,
-                size: 26, color: AppColors.slate600),
-            const SizedBox(width: 10),
-            Flexible(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(message.content,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: AppColors.ink)),
-                  const Text('点击另存为',
-                      style:
-                          TextStyle(fontSize: 12, color: AppColors.slate500)),
-                ])),
-            const SizedBox(width: 8),
-            const Icon(Icons.download_outlined,
-                size: 20, color: AppColors.slate600)
-          ])
-        : isImage
-            ? _buildImage()
-            : Text(
-                message.content,
-                style: const TextStyle(
-                  fontSize: 15,
-                  height: 1.42,
-                  color: AppColors.ink,
-                ),
-              );
+    final Widget content;
+    if (message.kind == 'file') {
+      content = Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.insert_drive_file_outlined, size: 26, color: iconColor),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message.content,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 15, color: foreground)),
+              if (message.state == MessageState.sent)
+                Text('另存为',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: mine ? Colors.white : AppColors.slate500)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Icon(Icons.arrow_downward_rounded, size: 18, color: iconColor),
+      ]);
+    } else if (isImage) {
+      content = _buildImage();
+    } else {
+      content = Text(
+        message.content,
+        style: TextStyle(fontSize: 16, height: 1.4, color: foreground),
+      );
+    }
 
     final bubble = Container(
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width * 0.72,
+        maxWidth: (MediaQuery.sizeOf(context).width * 0.76)
+            .clamp(0.0, 560.0)
+            .toDouble(),
       ),
       padding: isImage
-          ? const EdgeInsets.all(4)
-          : const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
       decoration: BoxDecoration(
-        color: bubbleColor,
+        color: isImage
+            ? Colors.transparent
+            : (mine ? AppColors.primary : AppColors.fill),
         borderRadius: radius,
-        boxShadow: mine ? null : AppColors.cardShadow,
       ),
       child: content,
     );
 
     return Padding(
       padding: EdgeInsets.only(
-        top: showName || showAvatar ? 8 : 2,
-        bottom: showTime ? 8 : 2,
-        left: 12,
-        right: 12,
+        top: showName ? 6 : 2,
+        bottom: tail ? 10 : 2,
+        left: 16,
+        right: 16,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment:
             mine ? MainAxisAlignment.end : MainAxisAlignment.start,
         children: [
-          if (!mine) ...[
+          if (!mine && group) ...[
             SizedBox(
               width: 32,
               height: 32,
@@ -157,8 +162,8 @@ class MessageBubble extends StatelessWidget {
                     child: Text(
                       message.senderName,
                       style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
                         color: AppColors.slate600,
                       ),
                     ),
@@ -184,22 +189,25 @@ class MessageBubble extends StatelessWidget {
                     child: bubble,
                   ),
                 ),
-                if (showTime)
+                if (showTime ||
+                    (mine && tail) ||
+                    message.state != MessageState.sent)
                   Padding(
                     padding: const EdgeInsets.only(top: 4, left: 2, right: 2),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          time,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            color: AppColors.slate500,
+                        if (showTime)
+                          Text(
+                            time,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.slate500,
+                            ),
                           ),
-                        ),
                         if (mine) ...[
-                          const SizedBox(width: 6),
-                          _buildMineState(),
+                          if (showTime) const SizedBox(width: 6),
+                          Flexible(child: _buildMineState()),
                         ],
                       ],
                     ),
@@ -229,7 +237,7 @@ class MessageBubble extends StatelessWidget {
             SizedBox(width: 4),
             Text(
               '发送中',
-              style: TextStyle(fontSize: 10.5, color: AppColors.slate500),
+              style: TextStyle(fontSize: 11.5, color: AppColors.slate500),
             ),
           ],
         );
@@ -239,28 +247,24 @@ class MessageBubble extends StatelessWidget {
           children: [
             Icon(Icons.error_outline, size: 12, color: AppColors.crit),
             SizedBox(width: 3),
-            Text(
+            Flexible(
+                child: Text(
               '发送失败，点击重试',
               style: TextStyle(
-                fontSize: 10.5,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w500,
                 color: AppColors.critText,
               ),
-            ),
+            )),
           ],
         );
       case MessageState.sent:
-        return const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.check_rounded, size: 12, color: AppColors.slate500),
-            SizedBox(width: 2),
-            Text(
-              '已发送',
-              style: TextStyle(fontSize: 10.5, color: AppColors.slate500),
-            ),
-          ],
-        );
+        if (!showTime) {
+          return const Text('已发送',
+              style: TextStyle(fontSize: 11.5, color: AppColors.slate500));
+        }
+        return const Icon(Icons.check_rounded,
+            size: 14, color: AppColors.slate500, semanticLabel: '已发送');
     }
   }
 
@@ -275,7 +279,7 @@ class MessageBubble extends StatelessWidget {
         height: 150,
         decoration: BoxDecoration(
           color: AppColors.slate100,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(18),
         ),
         alignment: Alignment.center,
         child: spinner
@@ -318,7 +322,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     final wrapped = ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(18),
       child: ConstrainedBox(
         constraints:
             const BoxConstraints(maxWidth: width, maxHeight: maxHeight),
