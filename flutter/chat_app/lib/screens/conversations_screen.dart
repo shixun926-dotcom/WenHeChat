@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../chat_socket.dart';
+import '../config.dart';
 import '../models.dart';
 import '../store.dart';
 import '../theme.dart';
@@ -532,7 +533,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                         },
                         itemBuilder: (_) => const [
                           PopupMenuItem(
-                              value: 'settings', child: Text('个人与系统设置')),
+                              value: 'settings', child: Text('设置')),
                           PopupMenuItem(
                               value: 'logout',
                               child: Text('退出登录',
@@ -559,13 +560,6 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                         icon: Icons.group_add_outlined,
                         size: 38,
                         onPressed: _startGroup,
-                      ),
-                    ] else ...[
-                      GlassIconButton(
-                        tooltip: '编辑资料',
-                        icon: Icons.edit_outlined,
-                        size: 38,
-                        onPressed: _openEditProfile,
                       ),
                     ],
                   ],
@@ -1001,12 +995,12 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   }
 
   Widget _meTile(IconData icon, String title, VoidCallback onTap,
-      {bool destructive = false}) {
+      {bool destructive = false, String? trailingText}) {
     return SpringTap(
       onTap: onTap,
       pressedScale: 0.985,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
             Container(
@@ -1033,6 +1027,16 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                 ),
               ),
             ),
+            if (trailingText != null) ...[
+              Text(
+                trailingText,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.slate500,
+                ),
+              ),
+              const SizedBox(width: 4),
+            ],
             const Icon(Icons.chevron_right_rounded,
                 size: 20, color: AppColors.label3),
           ],
@@ -1045,12 +1049,11 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     final store = widget.store;
     final name = _myProfile?.name.isNotEmpty == true
         ? _myProfile!.name
-        : (store.myName.isEmpty ? '未命名用户' : store.myName);
+        : (store.myName.isEmpty ? '未命名' : store.myName);
     final avatar = _myProfile?.avatarUrl ?? store.myAvatar;
     final bio = (_myProfile?.bio?.trim().isNotEmpty ?? false)
         ? _myProfile!.bio!.trim()
-        : (store.myBio.isNotEmpty ? store.myBio : '点击编辑资料，设置头像和个性签名');
-    final region = _myProfile?.region ?? store.myRegion;
+        : store.myBio.trim();
     final chatId = _myProfile?.displayChatId ??
         UserProfile(pid: store.myPid, name: name).displayChatId;
 
@@ -1064,14 +1067,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
               color: AppColors.card,
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(22),
               border: Border.all(color: AppColors.line2, width: 0.6),
               boxShadow: AppColors.softShadow,
             ),
             child: Row(
               children: [
-                AppAvatar(name: name, imageUrl: avatar, size: 68),
-                const SizedBox(width: 16),
+                AppAvatar(name: name, imageUrl: avatar, size: 64),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1081,36 +1084,36 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 21,
+                          fontSize: 20,
                           fontWeight: FontWeight.w700,
                           letterSpacing: -0.3,
                           color: AppColors.ink,
                         ),
                       ),
                       if (chatId.isNotEmpty) ...[
-                        const SizedBox(height: 3),
+                        const SizedBox(height: 4),
                         Text(
-                          region.isNotEmpty
-                              ? '聊天号：$chatId · $region'
-                              : '聊天号：$chatId',
+                          '聊天号：$chatId',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13,
                             color: AppColors.slate500,
                           ),
                         ),
                       ],
-                      const SizedBox(height: 4),
-                      Text(
-                        bio,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: AppColors.ink2,
+                      if (bio.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          bio,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.ink2,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -1120,7 +1123,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Container(
           decoration: BoxDecoration(
             color: AppColors.card,
@@ -1131,9 +1134,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              _meTile(Icons.badge_outlined, '编辑个人资料', _openEditProfile),
-              const Divider(indent: 60, height: 0.5, thickness: 0.5),
-              _meTile(Icons.settings_outlined, '系统设置', () async {
+              _meTile(Icons.settings_outlined, '设置', () async {
                 await Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => SettingsScreen(api: api, socket: socket),
@@ -1145,24 +1146,29 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                 }
               }),
               const Divider(indent: 60, height: 0.5, thickness: 0.5),
-              _meTile(Icons.system_update_outlined, '检查更新', () async {
-                try {
-                  final info = await api.checkUpdate();
-                  if (!mounted) return;
-                  if (info.hasUpdate) {
-                    _shownUpdateVersion = '';
-                    _promptUpdate(info);
-                  } else {
-                    showAppSnack(context, '当前已是最新版本');
+              _meTile(
+                Icons.system_update_outlined,
+                '检查更新',
+                () async {
+                  try {
+                    final info = await api.checkUpdate();
+                    if (!mounted) return;
+                    if (info.hasUpdate) {
+                      _shownUpdateVersion = '';
+                      _promptUpdate(info);
+                    } else {
+                      showAppSnack(context, '已是最新版本');
+                    }
+                  } catch (_) {
+                    if (mounted) showAppSnack(context, '检查更新失败，请稍后重试');
                   }
-                } catch (_) {
-                  if (mounted) showAppSnack(context, '检查更新失败，请稍后重试');
-                }
-              }),
+                },
+                trailingText: 'v${AppConfig.version}',
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Container(
           decoration: BoxDecoration(
             color: AppColors.card,

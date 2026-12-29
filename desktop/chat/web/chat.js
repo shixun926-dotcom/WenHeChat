@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.4.0';
-const APP_BUILD = 9;
+const APP_VERSION = '0.4.1';
+const APP_BUILD = 10;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -10,6 +10,9 @@ let server, token, user, restricted, ws, retry, alertTimer, queryTimer, pendingC
 let rooms = [], directory = [], sideTab = 'rooms', profileTarget = null, current, generation = 0, loadId = 0, roomRequest = 0;
 let hasMore = false, reading = 0, reconnects = 0, looking = 0, dirRequest = 0;
 let pendingUpdate = null, avStream = null, avAudioCtx = null, avMeterTimer = null;
+let authMode = 'login', editingField = null, uploadingAvatar = false;
+let codeCooldown = 0, codeTimer = null;
+let captcha = null, captchaVerified = false, captchaX = 0, draggingCaptcha = false;
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -74,9 +77,20 @@ function genderText(g) {
 }
 function renderMyProfile() {
   if (!user) return;
-  $('me').textContent = user.nickname || user.name || '未命名';
-  $('myAvatar').replaceChildren(avatar(user.nickname || user.name, user.avatarUrl));
-  if ($('mePreview')) $('mePreview').replaceChildren(avatar(user.nickname || user.name, user.avatarUrl));
+  const nick = user.nickname || user.name || '未命名';
+  $('me').textContent = nick;
+  $('myAvatar').replaceChildren(avatar(nick, user.avatarUrl));
+  paintMyProfile();
+}
+function paintMyProfile() {
+  if (!user) return;
+  const nick = user.nickname || user.name || '未命名';
+  if ($('mePreview')) $('mePreview').replaceChildren(avatar(nick, user.avatarUrl));
+  if ($('valNickname')) $('valNickname').textContent = nick;
+  if ($('meChatId')) $('meChatId').textContent = user.chatId || chatIdOf(user.pid);
+  if ($('valGender')) $('valGender').textContent = genderText(user.gender) || '保密';
+  if ($('valRegion')) $('valRegion').textContent = user.region || '未设置';
+  if ($('valBio')) $('valBio').textContent = user.bio || '未设置';
 }
 async function copyText(text, label = '已复制') {
   if (!text) return;
@@ -132,10 +146,10 @@ function time(date, short = false) {
   return short ? label : label + ' ' + clock;
 }
 async function api(path, body, options = {}) {
-  const { method = body ? 'POST' : 'GET', admin, binary } = options;
+  const { method = body ? 'POST' : 'GET', admin, binary, auth = true } = options;
   const headers = {};
   const form = body instanceof FormData;
-  if (token && !admin) headers.Authorization = token;
+  if (token && !admin && auth) headers.Authorization = token;
   if (admin) {
     if (!server.startsWith('https://')) throw Error('仅允许在 HTTPS 下管理权限');
     headers['X-Chat-Admin-Token'] = admin;
@@ -151,14 +165,14 @@ async function api(path, body, options = {}) {
   } catch (err) {
     if (err instanceof TypeError && host && server) {
       const reason = await diagnose(server);
-      if (reason === 'cors') throw Error('服务端版本过低或未放行桌面端来源，请先升级服务端到 0.3.0 及以上');
+      if (reason === 'cors') throw Error('服务端版本过低或未放行桌面端来源，请先升级服务端');
       throw Error('连接失败，请检查代理、网络或服务器地址');
     }
     throw err;
   }
   if (gen !== generation) throw Error('会话已结束');
   if (res.status === 401) {
-    logout(false);
+    if (token) logout(false);
     throw Error('登录已失效，请重新登录');
   }
   if (res.status === 413) throw Error('文件超过服务器限制');
@@ -185,42 +199,223 @@ click('applyProxy', () => {
   if (!host) throw Error('请使用 Windows 客户端配置代理');
   host.postMessage('proxy:' + value);
 });
-$('login').onsubmit = handle(async e => {
-  e.preventDefault();
+function isPhoneOrEmail(v) {
+  const s = String(v || '').trim();
+  return /^1[3-9]\d{9}$/.test(s) || /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(s);
+}
+function resolveServer() {
   if ($('proxy').value.trim() !== (window.chatProxy || '')) throw Error('请先点击应用代理');
   let url;
   try { url = new URL($('server').value.trim()); } catch { throw Error('服务器地址无效'); }
   if ((url.protocol !== 'https:' && !['http://localhost','http://127.0.0.1'].includes(url.protocol+'//'+url.hostname))
       || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('请使用 HTTPS 服务器地址');
   server = url.origin;
+  return server;
+}
+function updateCodeButton() {
+  const btn = $('sendCodeBtn');
+  if (!btn) return;
+  btn.disabled = codeCooldown > 0;
+  btn.textContent = codeCooldown > 0 ? codeCooldown + 's' : '获取验证码';
+}
+function startCodeCooldown() {
+  clearInterval(codeTimer);
+  codeCooldown = 60;
+  updateCodeButton();
+  codeTimer = setInterval(() => {
+    codeCooldown = Math.max(0, codeCooldown - 1);
+    updateCodeButton();
+    if (codeCooldown <= 0) { clearInterval(codeTimer); codeTimer = null; }
+  }, 1000);
+}
+const CAPTCHA_MAX = 260;
+const CAPTCHA_KNOB = 44;
+function paintCaptcha() {
+  const track = $('captchaTrack');
+  if (!track || $('captchaWrap').hidden) return;
+  const travel = Math.max(1, track.clientWidth - CAPTCHA_KNOB);
+  const knobPx = (captchaX / CAPTCHA_MAX) * travel;
+  $('captchaKnob').style.transform = 'translateX(' + knobPx + 'px)';
+  $('captchaKnob').textContent = captchaVerified ? '✓' : '→';
+  $('captchaFill').style.width = (knobPx + CAPTCHA_KNOB / 2) + 'px';
+  if (captcha) {
+    const targetPx = (captcha.targetX / CAPTCHA_MAX) * travel;
+    $('captchaTarget').style.left = targetPx + 'px';
+    $('captchaTarget').hidden = false;
+  } else {
+    $('captchaTarget').hidden = true;
+  }
+  track.classList.toggle('ok', captchaVerified);
+  $('captchaLabel').textContent = captchaVerified ? '已通过滑动验证' :
+    (captcha ? '向右拖动滑块对齐' : '点击加载滑动验证');
+}
+function resetCaptcha() {
+  captcha = null;
+  captchaVerified = false;
+  captchaX = 0;
+  draggingCaptcha = false;
+  paintCaptcha();
+}
+async function loadCaptcha() {
+  resolveServer();
+  captchaVerified = false;
+  captchaX = 0;
+  $('captchaLabel').textContent = '正在加载验证…';
+  captcha = await api('auth/captcha', undefined, { method: 'GET', auth: false });
+  paintCaptcha();
+}
+function switchAuthMode(mode) {
+  authMode = mode;
+  const isLogin = mode === 'login', isReg = mode === 'register', isForgot = mode === 'forgot';
+  $('authTabs').hidden = isForgot;
+  $('modeLogin').classList.toggle('active', isLogin);
+  $('modeLogin').setAttribute('aria-selected', String(isLogin));
+  $('modeRegister').classList.toggle('active', isReg);
+  $('modeRegister').setAttribute('aria-selected', String(isReg));
+  $('regNicknameWrap').hidden = !isReg;
+  $('codeRow').hidden = isLogin;
+  $('captchaWrap').hidden = !isReg;
+  $('forgotLink').hidden = !isLogin;
+  $('backLoginLink').hidden = !isForgot;
+  $('password').placeholder = isLogin ? '密码' : (isReg ? '设置密码（6–40 位）' : '新密码（6–40 位）');
+  $('password').autocomplete = isLogin ? 'current-password' : 'new-password';
+  $('submit').textContent = isLogin ? '登录' : (isReg ? '注册并登录' : '重置密码');
+  if (isReg) {
+    resetCaptcha();
+    requestAnimationFrame(() => loadCaptcha().catch(() => paintCaptcha()));
+  } else {
+    resetCaptcha();
+  }
+}
+click('modeLogin', () => switchAuthMode('login'));
+click('modeRegister', () => switchAuthMode('register'));
+click('forgotLink', () => switchAuthMode('forgot'));
+click('backLoginLink', () => switchAuthMode('login'));
+click('sendCodeBtn', async () => {
+  if (codeCooldown > 0) return;
   const account = $('account').value.trim();
+  if (!isPhoneOrEmail(account)) throw Error('请输入正确的手机号或邮箱');
+  resolveServer();
+  $('sendCodeBtn').disabled = true;
+  $('sendCodeBtn').textContent = '发送中…';
+  try {
+    await api('auth/send-code', { account }, { auth: false });
+    startCodeCooldown();
+    toast('验证码已发送');
+  } catch (err) {
+    updateCodeButton();
+    throw err;
+  }
+});
+function moveCaptchaPointer(e) {
+  const track = $('captchaTrack');
+  const rect = track.getBoundingClientRect();
+  const travel = Math.max(1, rect.width - CAPTCHA_KNOB);
+  const px = Math.max(0, Math.min(travel, e.clientX - rect.left - CAPTCHA_KNOB / 2));
+  captchaX = (px / travel) * CAPTCHA_MAX;
+  paintCaptcha();
+}
+$('captchaTrack').addEventListener('pointerdown', handle(async e => {
+  if (captchaVerified) return;
+  if (!captcha) { await loadCaptcha(); return; }
+  draggingCaptcha = true;
+  $('captchaTrack').setPointerCapture(e.pointerId);
+  moveCaptchaPointer(e);
+}));
+$('captchaTrack').addEventListener('pointermove', e => {
+  if (!draggingCaptcha || captchaVerified) return;
+  moveCaptchaPointer(e);
+});
+function finishCaptchaDrag() {
+  if (!draggingCaptcha) return;
+  draggingCaptcha = false;
+  if (captcha && Math.abs(Math.round(captchaX) - captcha.targetX) <= 5) {
+    captchaVerified = true;
+    captchaX = captcha.targetX;
+    paintCaptcha();
+  } else {
+    captchaX = 0;
+    paintCaptcha();
+    toast('请将滑块对齐目标框');
+  }
+}
+$('captchaTrack').addEventListener('pointerup', finishCaptchaDrag);
+$('captchaTrack').addEventListener('pointercancel', finishCaptchaDrag);
+window.addEventListener('resize', paintCaptcha);
+
+async function enterSession(result, account) {
+  token = result.token;
+  user = result.user;
+  const access = await chat('access');
+  if (!access.enabled) throw Error('请联系管理员开通聊天权限');
+  restricted = Boolean(access.restricted);
+  localStorage.account = account;
+  localStorage.server = server;
+  $('password').value = '';
+  $('verifyCode').value = '';
+  $('regNickname').value = '';
+  revealPassword(false);
+  switchAuthMode('login');
+  renderMyProfile();
+  $('welcome').hidden = true;
+  $('app').hidden = false;
+  switchSideTab('rooms');
+  await refresh();
+  chat('profile').then(p => {
+    if (!user || p.pid !== user.pid) return;
+    user = { ...user, ...p, nickname: p.name };
+    renderMyProfile();
+  }).catch(() => {});
+  loadDirectory().catch(() => {});
+  connect();
+  checkUpdate(false).catch(() => {});
+  const count = rooms.reduce((total,r)=>total+r.unread,0);
+  if (count) toast('你有 ' + count + ' 条未读消息');
+}
+$('login').onsubmit = handle(async e => {
+  e.preventDefault();
+  resolveServer();
+  const account = $('account').value.trim();
+  const pwd = $('password').value;
+  if (!account) throw Error('请输入手机号或邮箱');
   $('submit').disabled = true;
   try {
-    const result = await api('auth/login',{ account, password:$('password').value });
-    token = result.token;
-    user = result.user;
-    const access = await chat('access');
-    if (!access.enabled) throw Error('请联系管理员开通聊天权限');
-    restricted = Boolean(access.restricted);
-    localStorage.account = account;
-    localStorage.server = server;
-    $('password').value = '';
-    revealPassword(false);
-    renderMyProfile();
-    $('welcome').hidden = true;
-    $('app').hidden = false;
-    switchSideTab('rooms');
-    await refresh();
-    chat('profile').then(p => {
-      if (!user || p.pid !== user.pid) return;
-      user = { ...user, ...p, nickname: p.name };
-      renderMyProfile();
-    }).catch(() => {});
-    loadDirectory().catch(() => {});
-    connect();
-    checkUpdate(false).catch(() => {});
-    const count = rooms.reduce((total,r)=>total+r.unread,0);
-    if (count) toast('你有 ' + count + ' 条未读消息');
+    if (authMode === 'login') {
+      if (!pwd) throw Error('请输入密码');
+      const result = await api('auth/login', { account, password: pwd }, { auth: false });
+      await enterSession(result, account);
+    } else if (authMode === 'register') {
+      if (!isPhoneOrEmail(account)) throw Error('请输入正确的手机号或邮箱');
+      const nickname = $('regNickname').value.trim();
+      if (nickname.length < 2 || nickname.length > 20) throw Error('昵称需 2–20 字');
+      const code = $('verifyCode').value.trim();
+      if (!/^\d{6}$/.test(code)) throw Error('请输入 6 位验证码');
+      if (pwd.length < 6 || pwd.length > 40) throw Error('密码需 6–40 个字符');
+      if (new TextEncoder().encode(pwd).length > 72) throw Error('密码不能超过 72 字节');
+      if (!captchaVerified || !captcha) throw Error('请先完成滑动验证');
+      const tokenCopy = captcha.token, xCopy = Math.round(captchaX);
+      try {
+        const result = await api('auth/register', {
+          account, password: pwd, nickname, code, captchaToken: tokenCopy, captchaX: xCopy
+        }, { auth: false });
+        await enterSession(result, account);
+      } catch (err) {
+        resetCaptcha();
+        loadCaptcha().catch(() => {});
+        throw err;
+      }
+    } else {
+      if (!isPhoneOrEmail(account)) throw Error('请输入正确的手机号或邮箱');
+      const code = $('verifyCode').value.trim();
+      if (!/^\d{6}$/.test(code)) throw Error('请输入 6 位验证码');
+      if (pwd.length < 6 || pwd.length > 40) throw Error('密码需 6–40 个字符');
+      if (new TextEncoder().encode(pwd).length > 72) throw Error('密码不能超过 72 字节');
+      await api('auth/reset-password', { account, code, newPassword: pwd }, { auth: false });
+      $('password').value = '';
+      $('verifyCode').value = '';
+      switchAuthMode('login');
+      toast('密码已重置，请登录');
+    }
   } catch (err) {
     if (token) logout();
     throw err;
@@ -617,7 +812,7 @@ $('text').onkeydown = e => {
 };
 function pick(photo) {
   $('file').value = '';
-  $('file').accept = photo ? 'image/jpeg,image/png,image/webp' : '';
+  $('file').accept = photo ? 'image/jpeg,image/png,image/webp,image/gif' : '';
   $('file').click();
 }
 click('attach',()=>pick(false));
@@ -626,13 +821,21 @@ $('file').onchange = handle(async ()=>{
   const file = $('file').files[0];
   if (!current || !file) return;
   if (!file.size || file.size > 20*1024*1024) throw Error('请选择 1 字节至 20 MB 的文件');
+  const isPhoto = Boolean($('file').accept);
+  let ready = file;
+  if (isPhoto) {
+    if (file.size > 4 * 1024 * 1024 || !/^image\/(jpeg|png|webp|gif)$/.test(file.type)) {
+      ready = await shrinkImageFile(file, 1600, 0.84);
+    }
+    if (ready.size > 5 * 1024 * 1024) throw Error('图片不能超过 5 MB');
+  }
   const body = new FormData();
   const meta = {conversationId:current.id,clientMsgId:crypto.randomUUID()};
-  body.append('file',file);
+  body.append('file',ready);
   $('attach').disabled = $('photo').disabled = true;
   $('transfer').textContent = '正在上传…';
   try {
-    if ($('file').accept) {
+    if (isPhoto) {
       const image = await chat('image',body);
       append(await chat('messages',{...meta,kind:'image',imageUrl:image.url}));
     } else {
@@ -708,7 +911,7 @@ function paintProfileCard(p) {
   const cid = p.chatId || chatIdOf(p.pid);
   $('cardChatId').textContent = cid ? '聊天号：' + cid : '';
   $('copyCardId').hidden = !cid;
-  $('cardBio').textContent = p.bio || '这个人很懒，还没有写签名';
+  $('cardBio').textContent = p.bio || '未设置';
   $('cardRegion').textContent = p.region || '未设置';
   $('cardActive').textContent = p.lastSeenAt ? time(p.lastSeenAt) : '未知';
   $('cardJoined').textContent = p.createdAt ? new Date(p.createdAt).toLocaleDateString('zh-CN') : '未知';
@@ -742,51 +945,108 @@ async function callProfilePeer(video) {
 click('cardAudio', () => callProfilePeer(false));
 click('cardVideo', () => callProfilePeer(true));
 
-async function openSettingsModal() {
-  renderMyProfile();
-  $('nickname').value = user.nickname || user.name || '';
-  $('bio').value = user.bio || '';
-  $('gender').value = user.gender || '';
-  $('region').value = user.region || '';
-  $('meChatId').textContent = '聊天号：' + (user.chatId || chatIdOf(user.pid));
-  $('meAccount').textContent = user.accountHint ? '账号：' + user.accountHint : '';
-  $('address').textContent = server + '  ·  ' + (window.chatProxy || '系统代理');
-  $('settings').showModal();
+async function openMyProfileDialog() {
+  paintMyProfile();
+  if (!$('myProfileDialog').open) $('myProfileDialog').showModal();
   try {
     const p = await chat('profile');
-    if (p.pid === user.pid) {
+    if (user && p.pid === user.pid) {
       user = { ...user, ...p, nickname: p.name };
       renderMyProfile();
-      $('nickname').value = p.name || '';
-      $('bio').value = p.bio || '';
-      $('gender').value = p.gender || '';
-      $('region').value = p.region || '';
-      $('meChatId').textContent = '聊天号：' + (p.chatId || chatIdOf(p.pid));
-      $('meAccount').textContent = p.accountHint ? '账号：' + p.accountHint : '';
     }
   } catch {}
 }
+function openSettingsModal() {
+  $('alerts').checked = localStorage.alerts !== 'off';
+  $('address').textContent = server + (window.chatProxy ? ' · ' + window.chatProxy : '');
+  if (!$('settings').open) $('settings').showModal();
+}
 click('settingsBtn', openSettingsModal);
-$('profileBar').onclick = e => { if (e.target.closest('#settingsBtn')) return; openSettingsModal(); };
-$('profileBar').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSettingsModal(); } };
-click('copyMyId', () => copyText(user?.chatId || chatIdOf(user?.pid), '已复制聊天号'));
-click('avatarPickBtn', () => $('avatarFile').click());
-click('changeAvatar', () => $('avatarFile').click());
-async function shrinkAvatarFile(file) {
+$('profileBar').onclick = e => { if (e.target.closest('#settingsBtn')) return; openMyProfileDialog(); };
+$('profileBar').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMyProfileDialog(); } };
+click('openSettingsFromProfile', () => { $('myProfileDialog').close(); openSettingsModal(); });
+click('logoutFromProfile', () => logout());
+click('rowChatId', () => copyText(user?.chatId || chatIdOf(user?.pid), '已复制'));
+click('rowAvatar', () => { if (!uploadingAvatar) $('avatarFile').click(); });
+
+function openFieldEditor(field) {
+  editingField = field;
+  const isGender = field === 'gender';
+  $('editTextWrap').hidden = isGender;
+  $('editGenderWrap').hidden = !isGender;
+  if (isGender) {
+    $('editFieldTitle').textContent = '性别';
+    const cur = user?.gender || '';
+    for (const btn of $('editGenderWrap').querySelectorAll('.genderOpt')) {
+      btn.querySelector('.wxCheck').textContent = btn.dataset.gender === cur ? '✓' : '';
+    }
+  } else {
+    const isBio = field === 'bio';
+    $('editFieldTitle').textContent = field === 'nickname' ? '名字' : (field === 'region' ? '地区' : '个性签名');
+    $('editTextInput').hidden = isBio;
+    $('editTextArea').hidden = !isBio;
+    if (isBio) {
+      $('editTextArea').maxLength = 120;
+      $('editTextArea').placeholder = '个性签名';
+      $('editTextArea').value = user?.bio || '';
+    } else {
+      $('editTextInput').maxLength = field === 'nickname' ? 20 : 40;
+      $('editTextInput').placeholder = field === 'nickname' ? '2–20 字' : '例如：上海';
+      $('editTextInput').value = field === 'nickname' ? (user?.nickname || user?.name || '') : (user?.region || '');
+    }
+  }
+  $('editFieldDialog').showModal();
+  if (!isGender) (field === 'bio' ? $('editTextArea') : $('editTextInput')).focus();
+}
+async function saveProfilePatch(patch) {
+  const updated = await chat('profile', patch);
+  user = { ...user, ...updated, nickname: updated.name };
+  renderMyProfile();
+  $('editFieldDialog').close();
+  toast('已保存');
+}
+click('rowNickname', () => openFieldEditor('nickname'));
+click('rowGender', () => openFieldEditor('gender'));
+click('rowRegion', () => openFieldEditor('region'));
+click('rowBio', () => openFieldEditor('bio'));
+click('editFieldSave', async () => {
+  if (!editingField) return;
+  if (editingField === 'nickname') {
+    const nickname = $('editTextInput').value.trim();
+    if (nickname.length < 2 || nickname.length > 20) throw Error('名字需 2–20 字');
+    await saveProfilePatch({ nickname });
+  } else if (editingField === 'region') {
+    await saveProfilePatch({ region: $('editTextInput').value.trim() });
+  } else if (editingField === 'bio') {
+    await saveProfilePatch({ bio: $('editTextArea').value.trim() });
+  }
+});
+$('editTextInput').onkeydown = e => {
+  if (!e.isComposing && e.key === 'Enter') { e.preventDefault(); $('editFieldSave').click(); }
+};
+for (const btn of $('editGenderWrap').querySelectorAll('.genderOpt')) {
+  btn.onclick = handle(() => saveProfilePatch({ gender: btn.dataset.gender }));
+}
+$('alerts').onchange = () => {
+  localStorage.alerts = $('alerts').checked ? 'on' : 'off';
+  toast($('alerts').checked ? '已开启通知' : '已关闭通知', 1800);
+};
+
+async function shrinkImageFile(file, maxDim = 512, quality = 0.86) {
   if (file.type === 'image/gif') return file;
   try {
     const bmp = await createImageBitmap(file);
-    const max = 512;
-    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
     const w = Math.max(1, Math.round(bmp.width * scale));
     const h = Math.max(1, Math.round(bmp.height * scale));
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
     canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
     bmp.close?.();
-    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.86));
-    if (blob && blob.size > 0 && blob.size < file.size) {
-      return new File([blob], 'avatar.jpg', { type: 'image/jpeg' });
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality));
+    const standardType = /^image\/(jpeg|png|webp)$/.test(file.type);
+    if (blob && blob.size > 0 && (blob.size < file.size || !standardType)) {
+      return new File([blob], 'image.jpg', { type: 'image/jpeg' });
     }
   } catch {}
   return file;
@@ -794,31 +1054,24 @@ async function shrinkAvatarFile(file) {
 $('avatarFile').onchange = handle(async () => {
   const file = $('avatarFile').files[0];
   $('avatarFile').value = '';
-  if (!file) return;
+  if (!file || uploadingAvatar) return;
   if (file.size > 8 * 1024 * 1024) throw Error('请选择 8 MB 以内的图片');
-  const ready = await shrinkAvatarFile(file);
-  if (ready.size > 2 * 1024 * 1024) throw Error('头像压缩后仍超过 2 MB，请换一张图片');
-  const form = new FormData();
-  form.append('file', ready);
-  toast('正在上传头像…');
-  const updated = await api('auth/avatar', form);
-  user = { ...user, ...updated, nickname: updated.nickname || user.nickname };
-  renderMyProfile();
-  await refresh();
-  toast('头像已更新');
-});
-click('save',async ()=>{
-  const nickname = $('nickname').value.trim();
-  if (nickname.length < 2 || nickname.length > 20) throw Error('昵称需 2–20 字');
-  const bio = $('bio').value.trim();
-  const gender = $('gender').value;
-  const region = $('region').value.trim();
-  const updated = await chat('profile',{nickname, bio, gender, region});
-  user = { ...user, ...updated, nickname: updated.name };
-  renderMyProfile();
-  localStorage.alerts = $('alerts').checked ? 'on' : 'off';
-  $('settings').close();
-  toast('资料与设置已保存');
+  uploadingAvatar = true;
+  try {
+    const ready = await shrinkImageFile(file, 512, 0.86);
+    if (ready.size > 2 * 1024 * 1024) throw Error('头像超过 2 MB，请换一张图片');
+    const form = new FormData();
+    form.append('file', ready);
+    toast('正在上传头像…');
+    const updated = await api('auth/avatar', form);
+    user = { ...user, ...updated, nickname: updated.nickname || user.nickname };
+    renderMyProfile();
+    await refresh();
+    loadDirectory().catch(() => {});
+    toast('头像已更新');
+  } finally {
+    uploadingAvatar = false;
+  }
 });
 function lock() {
   $('secret').value = $('grantAccount').value = '';

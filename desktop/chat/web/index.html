@@ -24,25 +24,49 @@
   <symbol id="chatIcon" viewBox="0 0 24 24"><path d="M4 18.5 3 21l3.6-1A9.5 9.5 0 1 0 4 18.5Z"/></symbol>
   <symbol id="cameraIcon" viewBox="0 0 24 24"><path d="M4 8h3l1.8-2.5h6.4L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13.5" r="3.5"/></symbol>
   <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="chevronIcon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
 </svg>
 <main id="welcome">
 <section class="identity">
 <img class="logo" src="logo.png" alt="">
-<h1>WenHeChat</h1><p>使用网站账号登录，同步手机和电脑上的消息</p>
+<h1>WenHeChat</h1>
 </section>
-<form id="login">
-<input id="account" placeholder="手机号或邮箱" aria-label="手机号或邮箱" autocomplete="username" required autofocus>
+<div id="authTabs" class="segTabs authTabs" role="tablist" aria-label="登录或注册">
+  <button id="modeLogin" type="button" role="tab" aria-selected="true" class="active">登录</button>
+  <button id="modeRegister" type="button" role="tab" aria-selected="false">注册</button>
+</div>
+<form id="login" novalidate>
+<input id="account" placeholder="手机号或邮箱" aria-label="手机号或邮箱" autocomplete="username" maxlength="64" required autofocus>
+<div id="regNicknameWrap" hidden>
+  <input id="regNickname" placeholder="昵称（2–20 字）" aria-label="昵称" maxlength="20" autocomplete="nickname">
+</div>
+<div id="codeRow" class="codeRow" hidden>
+  <input id="verifyCode" placeholder="6 位验证码" aria-label="验证码" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+  <button id="sendCodeBtn" type="button" class="codeBtn">获取验证码</button>
+</div>
 <div class="password">
-<input id="password" placeholder="密码" aria-label="密码" type="password" autocomplete="current-password" required>
+<input id="password" placeholder="密码" aria-label="密码" type="password" autocomplete="current-password" maxlength="40" required>
 <button id="reveal" type="button" class="icon" title="显示密码" aria-label="显示密码" aria-pressed="false"><svg><use href="#eyeIcon"/></svg></button>
 </div>
+<div id="captchaWrap" class="captchaWrap" hidden>
+  <div id="captchaTrack" class="captchaTrack" role="slider" aria-label="向右拖动滑块验证" tabindex="0">
+    <div id="captchaFill" class="captchaFill"></div>
+    <div id="captchaTarget" class="captchaTarget"></div>
+    <span id="captchaLabel" class="captchaLabel">向右拖动滑块对齐</span>
+    <div id="captchaKnob" class="captchaKnob">→</div>
+  </div>
+</div>
 <button class="primary full" id="submit">登录</button>
-<details><summary>服务器与代理设置</summary>
+<div class="authLinks">
+  <button id="forgotLink" type="button" class="textLink">忘记密码</button>
+  <button id="backLoginLink" type="button" class="textLink" hidden>返回登录</button>
+</div>
+<details><summary>服务器与代理</summary>
 <label>服务器地址<input type="url" id="server" value="https://wenheblue.cn" required></label>
-<label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空使用系统代理"></label>
+<label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空直连"></label>
 <button id="applyProxy" type="button">应用代理并重新加载</button></details>
 </form>
-<small>Windows · v0.4.0</small>
+<small>Windows · v0.4.1</small>
 </main>
 <main id="app" hidden>
 <aside>
@@ -56,10 +80,10 @@
 <input type="search" id="search" placeholder="搜索会话、成员或消息" aria-label="搜索会话、成员或最近消息"></div>
 <div id="rooms" aria-label="会话列表"></div>
 <div id="directory" aria-label="联系人列表" hidden></div>
-<div class="profile" id="profileBar" role="button" tabindex="0" title="查看和编辑个人资料">
+<div class="profile" id="profileBar" role="button" tabindex="0" title="个人信息">
   <div id="myAvatar"></div>
   <div class="grow"><strong id="me"></strong><small id="status" role="status">连接中</small></div>
-  <button id="settingsBtn" class="icon" title="个人与系统设置" aria-label="个人与系统设置"><svg><use href="#settingsIcon"/></svg></button>
+  <button id="settingsBtn" class="icon" title="设置" aria-label="设置"><svg><use href="#settingsIcon"/></svg></button>
 </div>
 </aside>
 <section class="empty" id="empty">
@@ -96,50 +120,76 @@
 <div id="choices"></div>
 <small id="picked"></small><input id="group" maxlength="80" placeholder="群聊名称（选中多人时必填）" aria-label="群聊名称">
 <button id="create" class="primary full">开始聊天</button></dialog>
-<dialog id="settings"><header><h2 class="grow">个人与系统设置</h2><button data-close>关闭</button></header>
-<div class="meRow">
-  <button id="avatarPickBtn" type="button" class="avatarPick" title="更换头像" aria-label="更换头像">
-    <div id="mePreview"></div>
-    <span class="camBadge" aria-hidden="true"><svg><use href="#cameraIcon"/></svg></span>
+<dialog id="myProfileDialog"><header><h2 class="grow">个人信息</h2><button data-close>关闭</button></header>
+<input hidden type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/gif,image/*">
+<div class="infoGroup wechatList">
+  <button id="rowAvatar" type="button" class="wxRow">
+    <span>头像</span>
+    <span class="wxRight"><span id="mePreview" class="wxAvatar"></span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
   </button>
-  <input hidden type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/gif">
-  <div class="grow">
-    <div class="idLine"><span id="meChatId" class="mono"></span><button id="copyMyId" type="button" class="chipBtn" title="复制聊天号"><svg aria-hidden="true"><use href="#copyIcon"/></svg>复制</button></div>
-    <small id="meAccount"></small>
-    <button id="changeAvatar" type="button" class="chipBtn" style="margin-top:6px">更换头像</button>
-  </div>
+  <button id="rowNickname" type="button" class="wxRow">
+    <span>名字</span>
+    <span class="wxRight"><span id="valNickname" class="wxVal"></span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
+  </button>
+  <button id="rowChatId" type="button" class="wxRow">
+    <span>聊天号</span>
+    <span class="wxRight"><span id="meChatId" class="wxVal mono"></span><svg class="miniIcon" aria-hidden="true"><use href="#copyIcon"/></svg></span>
+  </button>
+  <button id="rowGender" type="button" class="wxRow">
+    <span>性别</span>
+    <span class="wxRight"><span id="valGender" class="wxVal"></span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
+  </button>
+  <button id="rowRegion" type="button" class="wxRow">
+    <span>地区</span>
+    <span class="wxRight"><span id="valRegion" class="wxVal"></span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
+  </button>
+  <button id="rowBio" type="button" class="wxRow">
+    <span>个性签名</span>
+    <span class="wxRight"><span id="valBio" class="wxVal wxBio"></span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
+  </button>
 </div>
-<label>网站昵称<input id="nickname" minlength="2" maxlength="20"></label>
-<small>修改后会同步到网站。历史消息保留原昵称。</small>
-<label>个性签名<input id="bio" maxlength="120" placeholder="写一句介绍自己"></label>
-<div class="row twoCol">
-  <label class="grow">性别<select id="gender">
-    <option value="">保密</option>
-    <option value="male">男</option>
-    <option value="female">女</option>
-    <option value="other">其他</option>
-  </select></label>
-  <label class="grow">地区<input id="region" maxlength="40" placeholder="例如：上海"></label>
+<div class="row actions">
+  <button id="openSettingsFromProfile" type="button">设置</button>
+  <span class="grow"></span>
+  <button id="logoutFromProfile" type="button" class="danger">退出登录</button>
 </div>
-<label><input type="checkbox" id="alerts"> 新消息桌面通知（程序运行时）</label>
-<p id="address"></p>
-<small>退出后可切换服务器和 HTTP 代理。媒体使用独立的 WebRTC 连接。</small>
-<div class="row actions"><button id="checkUpdate" type="button">检查更新</button><span class="grow"></span><button id="logout" class="danger">退出登录</button><button class="primary" id="save">保存设置</button></div>
-<details id="avTest"><summary>摄像头与麦克风检测</summary>
+</dialog>
+<dialog id="editFieldDialog"><header><h2 class="grow" id="editFieldTitle">编辑</h2><button data-close>取消</button></header>
+<div id="editTextWrap">
+  <input id="editTextInput" type="text">
+  <textarea id="editTextArea" rows="3" hidden></textarea>
+  <div class="row actions"><span class="grow"></span><button id="editFieldSave" type="button" class="primary">保存</button></div>
+</div>
+<div id="editGenderWrap" class="infoGroup wechatList" hidden>
+  <button type="button" class="wxRow genderOpt" data-gender="male"><span>男</span><span class="wxCheck"></span></button>
+  <button type="button" class="wxRow genderOpt" data-gender="female"><span>女</span><span class="wxCheck"></span></button>
+  <button type="button" class="wxRow genderOpt" data-gender="other"><span>其他</span><span class="wxCheck"></span></button>
+  <button type="button" class="wxRow genderOpt" data-gender=""><span>保密</span><span class="wxCheck"></span></button>
+</div>
+</dialog>
+<dialog id="settings"><header><h2 class="grow">设置</h2><button data-close>关闭</button></header>
+<div class="infoGroup">
+  <label class="wxToggleRow"><span>新消息通知</span><input type="checkbox" id="alerts"></label>
+  <div class="infoRow"><span>服务器</span><span id="address"></span></div>
+  <div class="infoRow"><span>版本</span><span class="wxRight"><span class="mono">v0.4.1</span><button id="checkUpdate" type="button" class="chipBtn">检查更新</button></span></div>
+</div>
+<details id="avTest"><summary>音视频检测</summary>
 <label>麦克风<select id="micSelect"></select></label>
 <label>摄像头<select id="camSelect"></select></label>
 <video id="avPreview" muted playsinline autoplay hidden></video>
 <div id="micMeter" hidden><div id="micLevel"></div></div>
 <small id="avStatus"></small>
-<div class="row actions"><button id="avToggle" type="button">开始检测</button><button id="avSave" type="button">设为通话默认设备</button></div>
+<div class="row actions"><button id="avToggle" type="button">开始检测</button><button id="avSave" type="button">设为默认</button></div>
 </details>
 <details id="management"><summary>授权管理</summary>
-<label>管理员令牌<input id="secret" type="password" autocomplete="off" placeholder="关闭后清除"></label>
+<label>管理员令牌<input id="secret" type="password" autocomplete="off" placeholder="输入令牌"></label>
 <button id="verify">查看白名单</button>
 <div id="permissions" hidden>
-<p id="policy"></p><div class="row"><input id="grantAccount" placeholder="网站手机号或邮箱"><button id="grant">授权</button></div>
+<p id="policy"></p><div class="row"><input id="grantAccount" placeholder="手机号或邮箱"><button id="grant">授权</button></div>
 <div id="whitelist"></div></div>
-</details></dialog>
+</details>
+<button id="logout" type="button" class="danger full">退出登录</button>
+</dialog>
 <dialog id="profileCard"><header><h2 class="grow">个人资料</h2><button data-close>关闭</button></header>
   <div class="cardHero">
     <button id="cardAvatarBtn" type="button" class="cardAvatarBtn" title="查看大图"></button>

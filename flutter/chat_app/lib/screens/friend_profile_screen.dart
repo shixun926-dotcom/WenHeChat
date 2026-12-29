@@ -185,7 +185,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     final name = _profile.name.isEmpty ? '未命名用户' : _profile.name;
     final bio = (_profile.bio?.trim().isNotEmpty ?? false)
         ? _profile.bio!.trim()
-        : '这个人很懒，还没有写签名';
+        : '未设置';
     final region = (_profile.region?.trim().isNotEmpty ?? false)
         ? _profile.region!.trim()
         : '未设置';

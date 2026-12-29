@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.1.0")]
 [assembly: System.Reflection.AssemblyTitle("WenHeChat")]
 [assembly: System.Reflection.AssemblyProduct("WenHeChat")]
 
@@ -168,7 +168,7 @@ sealed class ChatWindow : Form
                 req.Timeout = 30000;
                 req.ReadWriteTimeout = 60000;
                 req.AllowAutoRedirect = true;
-                req.UserAgent = "WenHeChat-Updater/0.4.0";
+                req.UserAgent = "WenHeChat-Updater/0.4.1";
                 if (proxy != "") req.Proxy = new WebProxy("http://" + proxy);
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var input = resp.GetResponseStream())

@@ -4,9 +4,9 @@ import 'dart:math';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:http/io_client.dart';
-
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+import 'package:http_parser/http_parser.dart';
 
 import 'config.dart';
 import 'models.dart';
@@ -121,13 +121,67 @@ class ApiClient {
     return <String, dynamic>{'value': data};
   }
 
-  Future<void> login(String account, String password) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/login',
-      body: {'account': account, 'password': password},
-      auth: false,
-    );
+  static bool isValidAccount(String input) {
+    final s = input.trim();
+    if (RegExp(r'^1[3-9]\d{9}$').hasMatch(s)) return true;
+    return RegExp(r'^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$')
+        .hasMatch(s);
+  }
+
+  /// 根据文件头魔数（兜底后缀）确定图片 MIME 类型与安全文件名，避免默认 application/octet-stream 被拒。
+  static ({MediaType mediaType, String ext}) detectImageType(
+      Uint8List bytes, String filePath) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return (mediaType: MediaType('image', 'jpeg'), ext: 'jpg');
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return (mediaType: MediaType('image', 'png'), ext: 'png');
+    }
+    if (bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38 &&
+        (bytes[4] == 0x37 || bytes[4] == 0x39) &&
+        bytes[5] == 0x61) {
+      return (mediaType: MediaType('image', 'gif'), ext: 'gif');
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return (mediaType: MediaType('image', 'webp'), ext: 'webp');
+    }
+    final lower = filePath.toLowerCase();
+    if (lower.endsWith('.png')) {
+      return (mediaType: MediaType('image', 'png'), ext: 'png');
+    }
+    if (lower.endsWith('.gif')) {
+      return (mediaType: MediaType('image', 'gif'), ext: 'gif');
+    }
+    if (lower.endsWith('.webp')) {
+      return (mediaType: MediaType('image', 'webp'), ext: 'webp');
+    }
+    return (mediaType: MediaType('image', 'jpeg'), ext: 'jpg');
+  }
+
+  Future<void> _saveAuthResult(Map<String, dynamic> data, String account) async {
     final token = data['token'] as String? ?? '';
     final user = (data['user'] as Map<String, dynamic>?) ?? <String, dynamic>{};
     if (token.isEmpty) throw ApiException('登录响应缺少 token');
@@ -139,6 +193,74 @@ class ApiClient {
       avatarUrl: user['avatarUrl'] as String? ?? '',
     );
     await store.saveLastAccount(account);
+  }
+
+  Future<void> login(String account, String password) async {
+    final data = await _request(
+      'POST',
+      '/api/auth/login',
+      body: {'account': account, 'password': password},
+      auth: false,
+    );
+    await _saveAuthResult(data, account);
+  }
+
+  Future<({String token, int targetX})> fetchCaptcha() async {
+    final data = await _request('GET', '/api/auth/captcha', auth: false);
+    final token = data['token'] as String? ?? '';
+    final targetX = (data['targetX'] as num?)?.toInt() ?? 0;
+    if (token.isEmpty) throw ApiException('滑动验证加载失败');
+    return (token: token, targetX: targetX);
+  }
+
+  Future<void> sendCode(String account) async {
+    await _request(
+      'POST',
+      '/api/auth/send-code',
+      body: {'account': account},
+      auth: false,
+    );
+  }
+
+  Future<void> register({
+    required String account,
+    required String password,
+    required String nickname,
+    required String code,
+    required String captchaToken,
+    required int captchaX,
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/auth/register',
+      body: {
+        'account': account,
+        'password': password,
+        'nickname': nickname,
+        'code': code,
+        'captchaToken': captchaToken,
+        'captchaX': captchaX,
+      },
+      auth: false,
+    );
+    await _saveAuthResult(data, account);
+  }
+
+  Future<void> resetPassword({
+    required String account,
+    required String code,
+    required String newPassword,
+  }) async {
+    await _request(
+      'POST',
+      '/api/auth/reset-password',
+      body: {
+        'account': account,
+        'code': code,
+        'newPassword': newPassword,
+      },
+      auth: false,
+    );
   }
 
   Future<bool> chatEnabled() async {
@@ -227,10 +349,19 @@ class ApiClient {
 
   Future<String> uploadImage(String filePath) async {
     try {
+      final bytes = await File(filePath).readAsBytes();
+      if (bytes.isEmpty) throw ApiException('请选择要上传的图片');
+      if (bytes.length > 5 * 1024 * 1024) throw ApiException('图片不能超过 5MB');
+      final detected = detectImageType(bytes, filePath);
       final request = http.MultipartRequest('POST', _uri('/api/chat/image'))
         ..headers['Authorization'] = store.token
-        ..files.add(await http.MultipartFile.fromPath('file', filePath));
-      return _decode(await _send(request, 40))['url'] as String? ?? '';
+        ..files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: 'chat.${detected.ext}',
+          contentType: detected.mediaType,
+        ));
+      return _decode(await _send(request, 60))['url'] as String? ?? '';
     } on ApiException {
       rethrow;
     } on TimeoutException {
@@ -339,10 +470,19 @@ class ApiClient {
 
   Future<String> uploadAvatar(String filePath) async {
     try {
+      final bytes = await File(filePath).readAsBytes();
+      if (bytes.isEmpty) throw ApiException('请选择要上传的图片');
+      if (bytes.length > 2 * 1024 * 1024) throw ApiException('头像不能超过 2MB');
+      final detected = detectImageType(bytes, filePath);
       final request = http.MultipartRequest('POST', _uri('/api/auth/avatar'))
         ..headers['Authorization'] = store.token
-        ..files.add(await http.MultipartFile.fromPath('file', filePath));
-      final data = _decode(await _send(request, 40));
+        ..files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: 'avatar.${detected.ext}',
+          contentType: detected.mediaType,
+        ));
+      final data = _decode(await _send(request, 60));
       final url = data['avatarUrl'] as String? ?? '';
       if (url.isNotEmpty) await store.setAvatar(url);
       return url;

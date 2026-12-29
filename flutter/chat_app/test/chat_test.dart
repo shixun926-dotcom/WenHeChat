@@ -89,8 +89,8 @@ void main() {
       () async {
     final info = UpdateInfo.fromJson({
       'platform': 'android',
-      'latestVersion': '0.4.0',
-      'latestBuild': 9,
+      'latestVersion': '0.4.1',
+      'latestBuild': 10,
       'force': true,
       'releaseNotes': '新版本说明',
       'downloadUrl': 'https://example.com/WenHeChat.apk',
@@ -101,8 +101,8 @@ void main() {
     expect(info.hasUpdate, isTrue);
     expect(info.force, isTrue);
     expect(info.isNewerThan('0.3.2', 5), isTrue);
-    expect(info.isNewerThan('0.3.5', 8), isTrue);
-    expect(info.isNewerThan('0.4.0', 9), isFalse);
+    expect(info.isNewerThan('0.4.0', 9), isTrue);
+    expect(info.isNewerThan('0.4.1', 10), isFalse);
     expect(info.isNewerThan('0.3.2', 0), isTrue);
     expect(info.isNewerThan('0.5.0', 0), isFalse);
 
@@ -117,8 +117,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.4.1',
-          'latestBuild': 10,
+          'latestVersion': '0.4.2',
+          'latestBuild': 11,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -138,11 +138,97 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.4.1');
+    expect(result.latestVersion, '0.4.2');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.4.0'));
-    expect(seen.single, contains('build=9'));
+    expect(seen.single, contains('currentVersion=0.4.1'));
+    expect(seen.single, contains('build=10'));
+  });
+
+  test('detectImageType infers MIME type from magic bytes and sends proper Content-Type',
+      () async {
+    final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+    final jpg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]);
+    expect(ApiClient.detectImageType(png, '/tmp/raw').mediaType.mimeType, 'image/png');
+    expect(ApiClient.detectImageType(png, '/tmp/raw').ext, 'png');
+    expect(ApiClient.detectImageType(jpg, '/tmp/raw').mediaType.mimeType, 'image/jpeg');
+    expect(ApiClient.detectImageType(jpg, '/tmp/raw').ext, 'jpg');
+
+    final tmp = await File('${Directory.systemTemp.path}/avatar_test_${DateTime.now().microsecondsSinceEpoch}').writeAsBytes(png);
+    addTearDown(() => tmp.deleteSync());
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    late String capturedBody;
+    final sub = server.listen((req) async {
+      capturedBody = await latin1.decoder.bind(req).join();
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'code': 0,
+        'data': {'avatarUrl': 'https://wenheblue.cn/oss-img/avatar/test.png'}
+      }));
+      await req.response.close();
+    });
+    addTearDown(sub.cancel);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = AuthStore();
+    await store.init();
+    await store.saveSession(token: 'tok', pid: 'p1', name: 'Me', baseUrl: 'http://127.0.0.1:${server.port}');
+    final api = ApiClient(baseUrl: store.baseUrl, store: store);
+    final url = await api.uploadAvatar(tmp.path);
+    expect(url, 'https://wenheblue.cn/oss-img/avatar/test.png');
+    expect(capturedBody, contains('content-type: image/png'));
+    expect(store.myAvatar, url);
+  });
+
+  test('auth register/sendCode/captcha endpoints hit expected routes and save session',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String>[];
+    final sub = server.listen((req) async {
+      final body = await utf8.decoder.bind(req).join();
+      seen.add('${req.method} ${req.uri.path} $body');
+      req.response.headers.contentType = ContentType.json;
+      if (req.uri.path == '/api/auth/captcha') {
+        req.response.write(jsonEncode({'code': 0, 'data': {'token': 'cap1', 'targetX': 120}}));
+      } else if (req.uri.path == '/api/auth/register') {
+        req.response.write(jsonEncode({
+          'code': 0,
+          'data': {
+            'token': 'reg-tok',
+            'user': {'pid': 'u9', 'nickname': '新用户', 'avatarUrl': ''}
+          }
+        }));
+      } else {
+        req.response.write(jsonEncode({'code': 0, 'data': null}));
+      }
+      await req.response.close();
+    });
+    addTearDown(sub.cancel);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = AuthStore();
+    await store.init();
+    final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
+    final cap = await api.fetchCaptcha();
+    expect(cap.token, 'cap1');
+    expect(cap.targetX, 120);
+    await api.sendCode('13800138000');
+    await api.register(
+      account: '13800138000',
+      password: 'password123',
+      nickname: '新用户',
+      code: '123456',
+      captchaToken: cap.token,
+      captchaX: cap.targetX,
+    );
+    expect(store.token, 'reg-tok');
+    expect(store.myName, '新用户');
+    expect(seen.length, 3);
+    expect(seen[1], startsWith('POST /api/auth/send-code '));
+    expect(seen[2], startsWith('POST /api/auth/register '));
   });
 
   test('HTTP client sends authenticated requests through the configured proxy',

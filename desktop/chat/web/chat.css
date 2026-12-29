@@ -269,8 +269,8 @@ small{font-size:12px}
 
 /* ---------------- LOGIN: Floating Liquid Glass Card ---------------- */
 #welcome{
-  width:min(420px,92vw);
-  padding:38px 34px 26px;
+  width:min(420px,92vw);max-height:94vh;overflow-y:auto;
+  padding:28px 32px 22px;
   border-radius:32px;
   background:var(--glass-bg);
   -webkit-backdrop-filter:blur(36px) saturate(190%);
@@ -280,18 +280,65 @@ small{font-size:12px}
   display:flex;flex-direction:column;align-items:stretch;gap:6px;
   animation:welcomeIn 0.48s var(--ease-sheet) both;
 }
-.identity{text-align:center;margin-bottom:16px}
+.identity{text-align:center;margin-bottom:8px}
 .logo{
-  width:84px;height:84px;border-radius:23px;object-fit:cover;display:block;margin:0 auto 16px;
+  width:72px;height:72px;border-radius:20px;object-fit:cover;display:block;margin:0 auto 12px;
   border:1.5px solid rgba(255,255,255,0.88);
-  box-shadow:0 16px 34px rgba(15,20,35,0.16),0 4px 12px rgba(0,113,236,0.14);
+  box-shadow:0 14px 30px rgba(15,20,35,0.16),0 4px 12px rgba(0,113,236,0.14);
   transition:transform var(--dur-base) var(--ease-spring);
 }
 .logo:hover{transform:scale(1.06) rotate(-1.5deg)}
-.identity h1{font-size:28px;font-weight:700;letter-spacing:-0.025em;color:var(--label);margin-bottom:6px}
-.identity p{font-size:13.5px;color:var(--label-2)}
-#login input{margin:0 0 12px}
-.password{position:relative;margin-bottom:12px}
+.identity h1{font-size:26px;font-weight:700;letter-spacing:-0.025em;color:var(--label);margin-bottom:2px}
+.authTabs{margin:2px 0 12px}
+#login input{margin:0 0 10px}
+.codeRow{display:flex;gap:8px;align-items:stretch;margin-bottom:10px}
+.codeRow input{flex:1;margin:0}
+.codeBtn{
+  flex:none;min-width:104px;padding:0 14px;border-radius:var(--r-md);
+  background:var(--bg-cell);color:var(--accent-text);
+  border:0.5px solid var(--separator);font-size:13px;font-weight:600;
+}
+.codeBtn:hover:not(:disabled){background:var(--accent-soft);border-color:var(--accent)}
+.captchaWrap{margin:2px 0 10px}
+.captchaTrack{
+  position:relative;height:44px;border-radius:var(--r-md);
+  background:var(--fill-2);border:1px solid var(--separator);
+  overflow:hidden;user-select:none;touch-action:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+}
+.captchaTrack.ok{border-color:var(--green);background:rgba(52,199,89,0.10)}
+.captchaFill{
+  position:absolute;left:0;top:0;bottom:0;width:0;
+  background:var(--accent-soft);pointer-events:none;
+}
+.captchaTrack.ok .captchaFill{background:rgba(52,199,89,0.18)}
+.captchaTarget{
+  position:absolute;top:4px;bottom:4px;width:44px;border-radius:10px;
+  border:1.5px dashed var(--accent);background:rgba(0,122,255,0.08);
+  pointer-events:none;
+}
+.captchaTrack.ok .captchaTarget{opacity:0}
+.captchaLabel{
+  position:relative;z-index:1;font-size:12.5px;font-weight:500;
+  color:var(--label-2);pointer-events:none;
+}
+.captchaTrack.ok .captchaLabel{color:var(--green);font-weight:600}
+.captchaKnob{
+  position:absolute;left:0;top:3px;width:44px;height:36px;z-index:2;
+  border-radius:10px;display:grid;place-items:center;
+  background:var(--bg-cell);color:var(--accent-text);
+  border:0.5px solid var(--separator);box-shadow:var(--sh-sm);
+  font-size:16px;font-weight:700;cursor:grab;
+}
+.captchaKnob:active{cursor:grabbing}
+.captchaTrack.ok .captchaKnob{background:var(--green);color:#fff;border-color:transparent}
+.authLinks{display:flex;justify-content:center;gap:16px;margin:2px 0 4px}
+.textLink{
+  background:transparent;border:0;box-shadow:none;padding:4px 8px;
+  font-size:12.5px;font-weight:500;color:var(--label-2);
+}
+.textLink:hover:not(:disabled){background:transparent;box-shadow:none;color:var(--label)}
+.password{position:relative;margin-bottom:10px}
 .password input{margin:0;padding-right:48px}
 #reveal{
   position:absolute;right:5px;top:50%;transform:translateY(-50%);
@@ -628,20 +675,33 @@ dialog details{margin-top:12px;border-top:0.5px solid var(--separator);padding-t
 .twoCol{gap:10px}
 .twoCol label{margin-top:10px}
 
-/* Profile Card & Personal Avatar Editor */
-.meRow{display:flex;align-items:center;gap:14px;padding:6px 0 12px;border-bottom:0.5px solid var(--separator)}
-.avatarPick{
-  position:relative;padding:0;width:66px;height:66px;border-radius:50%;
-  border:0;background:transparent;box-shadow:none;flex:none;
+/* WeChat-style Personal Info & Grouped Rows */
+.wechatList{padding:0}
+.wxRow{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:14px 16px;border:0;border-top:0.5px solid var(--separator);border-radius:0;
+  background:transparent;color:var(--label);font-size:14.5px;font-weight:500;
+  text-align:left;box-shadow:none;white-space:normal;
 }
-.avatarPick:hover:not(:disabled){background:transparent;box-shadow:none;transform:scale(1.04)}
-#mePreview .avatar{width:66px;height:66px;font-size:24px}
-.camBadge{
-  position:absolute;right:-1px;bottom:-1px;width:24px;height:24px;border-radius:50%;
-  background:var(--bg-cell);border:0.5px solid var(--separator);box-shadow:var(--sh-sm);
-  display:grid;place-items:center;color:var(--icon-muted);
+.wxRow:first-child{border-top:0}
+.wxRow:hover:not(:disabled){background:var(--fill-3);box-shadow:none}
+.wxRow:active:not(:disabled){transform:none;background:var(--fill-2);opacity:1}
+.wxRow > span:first-child{flex:none;color:var(--label)}
+.wxRight{display:inline-flex;align-items:center;gap:8px;min-width:0;justify-content:flex-end}
+.wxVal{color:var(--label-2);font-weight:400;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.wxVal.wxBio{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.wxAvatar .avatar{width:48px;height:48px;font-size:18px;border-radius:12px}
+.wxAvatar .avatar img{border-radius:12px}
+.chev{width:16px;height:16px;color:var(--label-3);flex:none}
+.miniIcon{width:15px;height:15px;color:var(--label-3);flex:none}
+.wxCheck{color:var(--accent-text);font-weight:700;font-size:15px}
+.wxToggleRow{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  margin:0;padding:13px 16px;font-size:14px;font-weight:500;color:var(--label);cursor:pointer;
 }
-.camBadge svg{width:13px;height:13px}
+.wxToggleRow input[type=checkbox]{margin:0;width:18px;height:18px}
+#editFieldDialog{width:min(400px,90vw)}
+#editFieldDialog input,#editFieldDialog textarea{margin:4px 0 8px}
 .idLine{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;color:var(--label-2)}
 .chipBtn{

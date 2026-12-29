@@ -4,6 +4,7 @@ import 'package:chat_app/models.dart';
 import 'package:chat_app/screens/conversations_screen.dart';
 import 'package:chat_app/screens/friend_profile_screen.dart';
 import 'package:chat_app/screens/login_screen.dart';
+import 'package:chat_app/screens/profile_edit_screen.dart';
 import 'package:chat_app/store.dart';
 import 'package:chat_app/theme.dart';
 import 'package:chat_app/widgets/app_avatar.dart';
@@ -289,14 +290,41 @@ void main() {
     expect(find.text('上海'), findsOneWidget);
   });
 
-  testWidgets('Me tab shows enriched personal profile hub', (tester) async {
+  testWidgets('Login screen supports switching to in-app registration tab',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final store = await fixtureStore();
+    await tester.pumpWidget(
+        MaterialApp(theme: buildAppTheme(), home: LoginScreen(store: store)));
+    await tester.pumpAndSettle();
+    expect(find.text('登录'), findsNWidgets(2));
+    expect(find.text('注册'), findsOneWidget);
+    await tester.tap(find.text('注册'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('获取验证码'), findsOneWidget);
+    expect(find.text('注册并登录'), findsOneWidget);
+  });
+
+  testWidgets('Me tab shows clean WeChat-style profile hub and opens Personal Info',
+      (tester) async {
     await openList(tester);
     await tester.tap(find.text('我'));
     await tester.pumpAndSettle();
     expect(find.text('文禾'), findsOneWidget);
-    expect(find.text('编辑个人资料'), findsOneWidget);
-    expect(find.text('系统设置'), findsOneWidget);
+    expect(find.text('聊天号：WH-ME000001'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
+    await tester.tap(find.text('文禾'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileEditScreen), findsOneWidget);
+    expect(find.text('个人信息'), findsOneWidget);
+    expect(find.text('头像'), findsOneWidget);
+    expect(find.text('名字'), findsOneWidget);
+    expect(find.text('性别'), findsOneWidget);
+    expect(find.text('地区'), findsOneWidget);
+    expect(find.text('个性签名'), findsOneWidget);
   });
 
   test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {

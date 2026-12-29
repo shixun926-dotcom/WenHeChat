@@ -10,7 +10,6 @@ import '../theme.dart';
 import '../utils/ui.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/update_dialog.dart';
-import 'profile_edit_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.api, required this.socket});
@@ -22,7 +21,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late final name = TextEditingController(text: widget.api.store.myName);
   late final proxy = TextEditingController(text: widget.api.store.proxy);
   late bool alerts = widget.api.store.alerts;
   final key = TextEditingController();
@@ -33,7 +31,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    for (final field in [name, proxy, key, account]) {
+    for (final field in [proxy, key, account]) {
       field.dispose();
     }
     super.dispose();
@@ -47,40 +45,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       if (mounted) {
         showAppSnack(
-            context, e is ApiException ? e.message : '设置未保存，请检查网络或系统权限');
+            context, e is ApiException ? e.message : '操作失败，请检查网络或系统权限');
       }
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
-  Future<void> save() async {
-    final api = widget.api;
-    final store = api.store;
+  Future<void> _toggleAlerts(bool enabled) async {
+    setState(() => alerts = enabled);
+    await run(() async {
+      final api = widget.api;
+      final store = api.store;
+      await store.setAlerts(enabled);
+      if (Platform.isAndroid || Platform.isIOS) {
+        await ChatSocket.device.invokeMethod('notifications', enabled);
+      }
+      if (Platform.isIOS) {
+        if (enabled) {
+          await widget.socket.syncCachedPushTokens(includeApns: true);
+        } else {
+          try {
+            await api.unregisterPushDevice(
+              tokenKind: 'apns',
+              deviceToken: store.apnsToken.isEmpty ? null : store.apnsToken,
+            );
+          } catch (_) {}
+        }
+      }
+    });
+  }
+
+  Future<void> _saveProxy() async {
+    final store = widget.api.store;
     final route = proxy.text.trim();
     if (!ApiClient.validProxy(route)) throw ApiException('代理格式应为 主机:端口');
-    if (name.text.trim() != store.myName) await api.setName(name.text.trim());
-    await store.setAlerts(alerts);
-    if (Platform.isAndroid || Platform.isIOS) {
-      await ChatSocket.device.invokeMethod('notifications', alerts);
-    }
-    if (Platform.isIOS) {
-      if (alerts) {
-        await widget.socket.syncCachedPushTokens(includeApns: true);
-      } else {
-        try {
-          await api.unregisterPushDevice(
-            tokenKind: 'apns',
-            deviceToken: store.apnsToken.isEmpty ? null : store.apnsToken,
-          );
-        } catch (_) {}
-      }
-    }
     if (store.proxy != route) {
       await store.setProxy(route);
       await widget.socket.connect();
     }
-    if (mounted) showAppSnack(context, '设置已保存');
+    if (mounted) showAppSnack(context, '已保存');
   }
 
   Future<void> checkForUpdate() async {
@@ -94,7 +98,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         proxy: widget.api.store.proxy,
       );
     } else {
-      showAppSnack(context, '当前已是最新版本 v${AppConfig.version}');
+      showAppSnack(context, '已是最新版本 v${AppConfig.version}');
     }
   }
 
@@ -109,7 +113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
               title: const Text('移出白名单'),
-              content: Text('确定移除「${item.name}」？仅白名单模式下会立即断开此账号。'),
+              content: Text('确定移除「${item.name}」？'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(ctx),
@@ -129,7 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await refresh();
   }
 
-  Widget _iconBadge(IconData icon, [Color? bg]) => Container(
+  Widget _iconBadge(IconData icon) => Container(
         width: 32,
         height: 32,
         decoration: BoxDecoration(
@@ -139,33 +143,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Icon(icon, size: 18, color: AppColors.iconBadgeFg),
       );
 
-  Widget _insetGroup({required String header, required Widget child}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
-          child: Text(
-            header,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: AppColors.slate500,
-              letterSpacing: 0.2,
-            ),
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppColors.card,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: AppColors.line2, width: 0.6),
-            boxShadow: AppColors.softShadow,
-          ),
-          child: child,
-        ),
-      ],
+  Widget _card({required Widget child, EdgeInsets? padding}) {
+    return Container(
+      padding: padding ?? const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.line2, width: 0.6),
+        boxShadow: AppColors.softShadow,
+      ),
+      child: child,
     );
   }
 
@@ -199,7 +186,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const Text(
                       '设置',
                       style: TextStyle(
-                        fontSize: 20,
+                        fontSize: 19,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -0.3,
                         color: AppColors.ink,
@@ -212,389 +199,237 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ),
-      body: Stack(
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(16, topPad + 74, 16, 36),
         children: [
-          Positioned(
-            top: -80,
-            right: -60,
-            child: IgnorePointer(
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [Color(0x20007AFF), Color(0x00007AFF)],
-                  ),
-                ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.all(Radius.circular(99)),
+                child: LinearProgressIndicator(minHeight: 2.5),
               ),
             ),
-          ),
-          ListView(
-            padding: EdgeInsets.fromLTRB(16, topPad + 64, 16, 36),
-            children: [
-              if (busy)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.all(Radius.circular(99)),
-                    child: LinearProgressIndicator(minHeight: 3),
-                  ),
-                ),
-              _insetGroup(
-                header: '账号与资料',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        _iconBadge(Icons.person_rounded, AppColors.accent),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.api.store.lastAccount.isEmpty
-                                    ? '当前账号'
-                                    : widget.api.store.lastAccount,
-                                style: const TextStyle(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              const Text(
-                                '与站点账号共用，昵称同步生效',
-                                style: TextStyle(
-                                    fontSize: 12, color: AppColors.slate500),
-                              ),
-                            ],
+          _card(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (Platform.isAndroid || Platform.isIOS) ...[
+                  Row(
+                    children: [
+                      _iconBadge(Icons.notifications_outlined),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          '新消息通知',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.ink,
                           ),
                         ),
-                      ],
+                      ),
+                      Switch.adaptive(
+                        value: alerts,
+                        onChanged: busy ? null : _toggleAlerts,
+                      ),
+                    ],
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(indent: 44),
+                  ),
+                ],
+                SpringTap(
+                  onTap: busy ? null : () => run(checkForUpdate),
+                  pressedScale: 0.98,
+                  haptic: true,
+                  child: Row(
+                    children: [
+                      _iconBadge(Icons.system_update_outlined),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          '检查更新',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppColors.fill2,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'v${AppConfig.version}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink2,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right_rounded,
+                          size: 20, color: AppColors.label3),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _card(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    _iconBadge(Icons.dns_outlined),
+                    const SizedBox(width: 12),
+                    const Text(
+                      '服务器',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.ink,
+                      ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        widget.api.baseUrl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          color: AppColors.slate500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: proxy,
+                        autocorrect: false,
+                        decoration: const InputDecoration(
+                          labelText: 'HTTP 代理',
+                          hintText: '主机:端口（留空直连）',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(76, 46),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                      ),
+                      onPressed: busy ? null : () => run(_saveProxy),
+                      child: const Text('保存'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _card(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Theme(
+              data: Theme.of(context)
+                  .copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 10, bottom: 10),
+                title: const Text('授权管理',
+                    style: TextStyle(
+                        fontSize: 15.5, fontWeight: FontWeight.w500)),
+                leading: _iconBadge(Icons.admin_panel_settings_outlined),
+                onExpansionChanged: (open) {
+                  if (!open) {
+                    key.clear();
+                    setState(() => allowed = null);
+                  }
+                },
+                children: [
+                  TextField(
+                    controller: key,
+                    obscureText: true,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    onChanged: (_) => setState(() => allowed = null),
+                    decoration: const InputDecoration(
+                      labelText: '管理员令牌',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(124, 42)),
+                      onPressed: busy ? null : () => run(refresh),
+                      child: const Text('查看白名单'),
+                    ),
+                  ),
+                  if (allowed != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      restricted == true ? '仅限白名单成员' : '当前开放注册用户',
+                      style: const TextStyle(
+                          fontSize: 12.5, color: AppColors.slate500),
+                    ),
+                    const SizedBox(height: 10),
                     TextField(
-                      controller: name,
-                      maxLength: 20,
-                      decoration: const InputDecoration(
-                        labelText: '网站昵称',
-                        helperText: '修改后同步到网站和聊天，历史消息保留原昵称',
+                      controller: account,
+                      decoration: InputDecoration(
+                        labelText: '手机号或邮箱',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.person_add_alt_1_rounded),
+                          tooltip: '添加成员',
+                          onPressed: busy
+                              ? null
+                              : () => run(() async {
+                                    await widget.api.authorize(
+                                        key.text.trim(), account.text.trim());
+                                    if (!mounted) return;
+                                    account.clear();
+                                    await refresh();
+                                  }),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
-                    SpringTap(
-                      onTap: busy
-                          ? null
-                          : () async {
-                              final updated = await Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) =>
-                                      ProfileEditScreen(api: widget.api),
-                                ),
-                              );
-                              if (updated != null && mounted) {
-                                name.text = widget.api.store.myName;
-                                setState(() {});
-                              }
-                            },
-                      pressedScale: 0.97,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Row(
-                          children: [
-                            _iconBadge(Icons.badge_outlined),
-                            const SizedBox(width: 12),
-                            const Expanded(
-                              child: Text(
-                                '头像、个性签名与地区',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                            ),
-                            const Icon(Icons.chevron_right_rounded,
-                                size: 20, color: AppColors.label3),
-                          ],
+                    for (final item in allowed!)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(item.name,
+                            style: const TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.w500)),
+                        subtitle: Text(item.pid),
+                        trailing: IconButton(
+                          tooltip: '移出白名单',
+                          icon: const Icon(Icons.person_remove_rounded,
+                              color: AppColors.critText),
+                          onPressed:
+                              busy ? null : () => run(() => revoke(item)),
                         ),
                       ),
-                    ),
                   ],
-                ),
+                ],
               ),
-              _insetGroup(
-                header: '通知与版本',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      Row(
-                        children: [
-                          _iconBadge(
-                              Icons.notifications_rounded, AppColors.crit),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  '新消息通知',
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                                Text(
-                                  Platform.isIOS
-                                      ? 'APNs 系统推送，不显示正文'
-                                      : '后台检查未读，不显示正文',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: AppColors.slate500),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch.adaptive(
-                            value: alerts,
-                            onChanged:
-                                busy ? null : (v) => setState(() => alerts = v),
-                          ),
-                        ],
-                      ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Divider(indent: 44),
-                      ),
-                    ],
-                    SpringTap(
-                      onTap: busy ? null : () => run(checkForUpdate),
-                      pressedScale: 0.97,
-                      haptic: true,
-                      child: Row(
-                        children: [
-                          _iconBadge(
-                              Icons.system_update_rounded, AppColors.ok),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '检查更新',
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                                Text(
-                                  '获取最新版本并校验安装',
-                                  style: TextStyle(
-                                      fontSize: 12, color: AppColors.slate500),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: AppColors.fill2,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: const Text(
-                              'v${AppConfig.version}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.ink2,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.chevron_right_rounded,
-                              size: 20, color: AppColors.label3),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              _insetGroup(
-                header: '连接与代理',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        _iconBadge(Icons.dns_rounded, AppColors.slate600),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.api.baseUrl,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                              const Text(
-                                '退出登录后可切换服务器',
-                                style: TextStyle(
-                                    fontSize: 12, color: AppColors.slate500),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: proxy,
-                      autocorrect: false,
-                      decoration: const InputDecoration(
-                        labelText: 'HTTP 代理',
-                        hintText: 'proxy.example.com:8080',
-                        helperText: '留空直连，适用于消息、文件和通话信令',
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    SpringTap(
-                      onTap: busy ? null : () => run(save),
-                      pressedScale: 0.96,
-                      haptic: true,
-                      child: Container(
-                        height: 48,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [AppColors.accent, AppColors.accentFill],
-                          ),
-                          borderRadius: BorderRadius.circular(14),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x360071EC),
-                              blurRadius: 14,
-                              offset: Offset(0, 5),
-                            ),
-                          ],
-                        ),
-                        alignment: Alignment.center,
-                        child: const Text(
-                          '保存设置',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              _insetGroup(
-                header: '权限治理',
-                child: Theme(
-                  data: Theme.of(context)
-                      .copyWith(dividerColor: Colors.transparent),
-                  child: ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(top: 10),
-                    title: const Text('授权管理',
-                        style: TextStyle(
-                            fontSize: 15.5, fontWeight: FontWeight.w500)),
-                    leading: _iconBadge(
-                        Icons.admin_panel_settings_rounded, AppColors.warn),
-                    onExpansionChanged: (open) {
-                      if (!open) {
-                        key.clear();
-                        setState(() => allowed = null);
-                      }
-                    },
-                    children: [
-                      TextField(
-                        controller: key,
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
-                        onChanged: (_) => setState(() => allowed = null),
-                        decoration: const InputDecoration(
-                          labelText: '管理员令牌',
-                          helperText: '仅用于本次管理，不在设备保存',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(124, 42)),
-                          onPressed: busy ? null : () => run(refresh),
-                          child: const Text('查看白名单'),
-                        ),
-                      ),
-                      if (allowed != null) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          restricted == true
-                              ? '仅限白名单成员登录'
-                              : '当前所有注册用户均可登录，移出名单不会禁用账号。',
-                          style: const TextStyle(
-                              fontSize: 12.5, color: AppColors.slate500),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: account,
-                          decoration: InputDecoration(
-                            labelText: '网站手机号或邮箱',
-                            suffixIcon: IconButton(
-                              icon: const Icon(Icons.person_add_alt_1_rounded),
-                              tooltip: '添加成员',
-                              onPressed: busy
-                                  ? null
-                                  : () => run(() async {
-                                        await widget.api.authorize(
-                                            key.text.trim(),
-                                            account.text.trim());
-                                        if (!mounted) return;
-                                        account.clear();
-                                        await refresh();
-                                      }),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        for (final item in allowed!)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(item.name,
-                                style: const TextStyle(
-                                    fontSize: 15, fontWeight: FontWeight.w500)),
-                            subtitle: Text(item.pid),
-                            trailing: IconButton(
-                              tooltip: '移出白名单',
-                              icon: const Icon(Icons.person_remove_rounded,
-                                  color: AppColors.critText),
-                              onPressed:
-                                  busy ? null : () => run(() => revoke(item)),
-                            ),
-                          ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ],
       ),

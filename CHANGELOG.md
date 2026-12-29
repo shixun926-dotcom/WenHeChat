@@ -4,6 +4,25 @@
 
 ---
 
+## v0.4.1 · 2026-12-29 — 应用内注册、微信式个人页 & 图片/头像上传修复
+
+完整说明与校验值见 [docs/chat-0.4.1.md](docs/chat-0.4.1.md)。
+
+- **版本号**：统一升至 **`0.4.1`**（Android `0.4.1+10` / Windows `0.4.1.0`），同步升级线上服务端与 Nginx `/api/` 上传超时配置。
+- **应用内注册与重置密码（Windows + Flutter）**：
+  - 登录界面新增 `登录 | 注册` 分段切换与 `忘记密码` 入口，完整接入 `/api/auth/captcha` 滑动验证（响应式坐标映射）、`/api/auth/send-code` 60 秒倒计时验证码、`/api/auth/register` 注册自动登录及 `/api/auth/reset-password`。
+  - 提交失败自动重置并刷新一次性滑动验证票据。
+- **微信式极简个人页面（Windows + Flutter）**：
+  - 精简「我」页与「个人信息」页，移除大段解释文字与重复设置表单；「个人信息」以分组行展示 `头像`、`名字`、`聊天号`、`性别`、`地区`、`个性签名`，点击单项即改即存。
+  - 「设置」页分离系统通知、版本检查、服务器/代理与授权管理。
+- **图片与头像上传根因彻底修复**：
+  - 修复 Windows 桌面端因 `WebConfig.java` 未对 `/api/auth/avatar` 等认证路径放行 `https://chat-desktop.invalid` 触发 `403 Invalid CORS request` 的问题（改为统一放行 `/api/auth/**`）。
+  - 修复 Flutter 端 `MultipartFile.fromPath` 缺失 `contentType` 导致发送 `application/octet-stream` 被拒的问题，改为按文件头魔数识别并携带标准 `image/*` MIME。
+  - 后端 `OssStorageService` 改为文件头魔数识别真实 JPEG / PNG / GIF / WebP 格式并记录异常日志；Nginx `/api/` 超时调整为 `60s` 并显式声明 `client_max_body_size 10m`。
+- **验证**：后端 `mvn test` 全量通过（含 `OssImageDetectionAndCorsTest`）；Flutter `flutter analyze` 0 error / 0 warning、`flutter test` **17 通过 / 1 可选跳过**；线上 `/api/auth/avatar` 与 `/api/auth/register` CORS 预检、下载直链及应用内更新接口验收通过。
+
+---
+
 ## v0.4.0 · 2026-12-29 — 微信式通讯录、资料系统、灰白图标 & 图片内联反代修复
 
 完整说明、校验值与 Nginx 反代配置见 [docs/chat-0.4.0.md](docs/chat-0.4.0.md)。
