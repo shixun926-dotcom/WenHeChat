@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.4.1-0071ec.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.4.5-0071ec.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)

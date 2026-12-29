@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.4.1';
-const APP_BUILD = 10;
+const APP_VERSION = '0.4.5';
+const APP_BUILD = 14;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');

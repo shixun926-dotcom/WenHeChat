@@ -9,12 +9,14 @@ class SheetHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 38,
-      height: 5,
-      decoration: BoxDecoration(
-        color: const Color(0x333C3C43),
-        borderRadius: BorderRadius.circular(999),
+    return Center(
+      child: Container(
+        width: 38,
+        height: 5,
+        decoration: BoxDecoration(
+          color: const Color(0x383C3C43),
+          borderRadius: BorderRadius.circular(999),
+        ),
       ),
     );
   }

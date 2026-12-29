@@ -1,7 +1,7 @@
 name: chat_app
 description: WenHeChat 客户端，连接自建 Spring Boot 聊天服务。
 publish_to: none
-version: 0.4.1+10
+version: 0.4.5+14
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

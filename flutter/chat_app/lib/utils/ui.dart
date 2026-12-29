@@ -45,7 +45,7 @@ class AppSheet extends StatelessWidget {
     return LiquidGlass(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       blur: 32,
-      tint: AppColors.glassBgStrong,
+      tint: const Color(0xEEFFFFFF),
       boxShadow: const [
         BoxShadow(
           color: AppColors.shadowColor3,

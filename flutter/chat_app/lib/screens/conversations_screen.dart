@@ -49,6 +49,10 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   String? _shownUpdateVersion;
   Timer? _reloadTimer;
   Timer? _searchDebounce;
+  Timer? _bgCheckTimer;
+  bool _bgFreezeDetected = false;
+  bool _freezeBannerDismissed = false;
+  String _oemHint = '';
 
   int _tab = 0; // 0: 消息, 1: 通讯录, 2: 我
   List<Conversation> _items = [];
@@ -74,8 +78,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             api: ApiClient(baseUrl: widget.store.baseUrl, store: widget.store));
     api = socket.api;
     _status = socket.lastStatus;
+    if (Platform.isAndroid) {
+      unawaited(_syncNativeAuth());
+      unawaited(_refreshBgHealth());
+    }
     if ((Platform.isAndroid || Platform.isIOS) && widget.store.alerts) {
-      ChatSocket.device.invokeMethod('notifications', true);
+      unawaited(ChatSocket.device
+          .invokeMethod('notifications', true)
+          .catchError((_) {}));
     }
     if (Platform.isIOS) {
       unawaited(socket.syncCachedPushTokens());
@@ -103,7 +113,15 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       final visible =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
       if (!visible || msg.conversationId != _openId) {
-        ChatSocket.device.invokeMethod('notify', '${msg.senderName} 发来一条消息');
+        final preview = msg.kind == 'image'
+            ? '[图片]'
+            : (msg.kind == 'file' ? '[文件]' : '发来一条新消息');
+        ChatSocket.device.invokeMethod('notify', {
+          'title': msg.senderName.isEmpty ? 'WenHeChat' : msg.senderName,
+          'body': preview,
+          'conversationId': msg.conversationId,
+          'messageId': msg.id,
+        });
       }
     });
     _statusSub = socket.status.listen((value) {
@@ -183,6 +201,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _reloadTimer?.cancel();
     _searchDebounce?.cancel();
+    _bgCheckTimer?.cancel();
     _messageSub?.cancel();
     _statusSub?.cancel();
     _openConvSub?.cancel();
@@ -193,11 +212,49 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     super.dispose();
   }
 
+  Future<void> _syncNativeAuth({bool clear = false}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await ChatSocket.device.invokeMethod('syncNativeAuth', {
+        'token': clear ? '' : widget.store.token,
+        'baseUrl': widget.store.baseUrl,
+        'myPid': clear ? '' : widget.store.myPid,
+        'proxy': widget.store.proxy,
+        'alerts': !clear && widget.store.alerts,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _refreshBgHealth() async {
+    if (!Platform.isAndroid || !mounted) return;
+    try {
+      final status = await ChatSocket.device
+          .invokeMapMethod<String, dynamic>('notificationStatus');
+      if (!mounted || status == null) return;
+      final frozen = status['bgFreezeDetected'] == true;
+      final hint = (status['oemHint'] ?? '').toString().trim();
+      setState(() {
+        _bgFreezeDetected = frozen;
+        if (!frozen) _freezeBannerDismissed = false;
+        if (hint.isNotEmpty) _oemHint = hint;
+      });
+    } catch (_) {}
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       socket.ensureConnected();
       _load();
+      if (Platform.isAndroid) {
+        unawaited(_syncNativeAuth());
+        unawaited(_refreshBgHealth());
+        _bgCheckTimer?.cancel();
+        _bgCheckTimer = Timer(
+          const Duration(milliseconds: 1600),
+          () => unawaited(_refreshBgHealth()),
+        );
+      }
     }
   }
 
@@ -253,7 +310,10 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     if (_leaving) return;
     _leaving = true;
     if (Platform.isAndroid) {
-      await ChatSocket.device.invokeMethod('notifications', false);
+      await _syncNativeAuth(clear: true);
+      try {
+        await ChatSocket.device.invokeMethod('notifications', false);
+      } catch (_) {}
     }
     if (Platform.isIOS) {
       try {
@@ -275,54 +335,51 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   Future<void> _confirmLogout() async {
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
-      builder: (ctx) => SafeArea(
-        top: false,
+      builder: (ctx) => AppSheet(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Padding(
-                padding: EdgeInsets.only(top: 10, bottom: 4),
-                child: SheetHandle(),
-              ),
-              const SizedBox(height: 22),
               const Text(
                 '退出登录',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: 17,
                   fontWeight: FontWeight.w700,
                   color: AppColors.ink,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               const Text(
                 '退出后需要重新输入账号密码，聊天记录不会丢失。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    fontSize: 12.5, height: 1.5, color: AppColors.slate500),
+                    fontSize: 13, height: 1.5, color: AppColors.slate500),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 22),
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton(
                       onPressed: () => Navigator.of(ctx).pop(false),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.ink,
+                        backgroundColor: AppColors.fill2,
+                        minimumSize: const Size.fromHeight(48),
+                      ),
                       child: const Text('取消'),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: OutlinedButton(
+                    child: FilledButton(
                       onPressed: () => Navigator.of(ctx).pop(true),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.critText,
-                        backgroundColor: AppColors.card,
-                        side: BorderSide(
-                          color: AppColors.crit.withValues(alpha: 0.35),
-                        ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.redFill,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
                       ),
                       child: const Text('退出登录'),
                     ),
@@ -340,9 +397,18 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   Future<void> _open(Conversation conversation) async {
     FocusScope.of(context).unfocus();
     _openId = conversation.id;
+    if (Platform.isAndroid) {
+      unawaited(ChatSocket.device
+          .invokeMethod('clearNotification', conversation.id)
+          .catchError((_) {}));
+      unawaited(ChatSocket.device
+          .invokeMethod('setActiveConversation', conversation.id)
+          .catchError((_) {}));
+    }
     if (Platform.isIOS) {
       unawaited(ChatSocket.device
-          .invokeMethod('setActiveConversation', conversation.id));
+          .invokeMethod('setActiveConversation', conversation.id)
+          .catchError((_) {}));
     }
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -355,8 +421,15 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       ),
     );
     _openId = null;
+    if (Platform.isAndroid) {
+      unawaited(ChatSocket.device
+          .invokeMethod('setActiveConversation', 0)
+          .catchError((_) {}));
+    }
     if (Platform.isIOS) {
-      unawaited(ChatSocket.device.invokeMethod('setActiveConversation', null));
+      unawaited(ChatSocket.device
+          .invokeMethod('setActiveConversation', null)
+          .catchError((_) {}));
     }
     if (mounted) _load();
   }
@@ -366,19 +439,13 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        top: false,
+      builder: (ctx) => AppSheet(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Padding(
-                padding: EdgeInsets.only(top: 10, bottom: 4),
-                child: SheetHandle(),
-              ),
-              const SizedBox(height: 14),
               const Text(
                 '开始新对话',
                 style: TextStyle(
@@ -489,7 +556,19 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     final totalUnread = _items.fold<int>(0, (sum, c) => sum + c.unread);
     final headerTitle = _tab == 0 ? '消息' : (_tab == 1 ? '通讯录' : '我');
 
-    return Scaffold(
+    return PopScope(
+      canPop: !Platform.isAndroid,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_tab != 0) {
+          setState(() => _tab = 0);
+        } else {
+          unawaited(ChatSocket.device
+              .invokeMethod('moveToBackground')
+              .catchError((_) {}));
+        }
+      },
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
@@ -529,6 +608,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                           if (mounted) {
                             _load();
                             unawaited(_loadMyProfile());
+                            unawaited(_syncNativeAuth());
                           }
                         },
                         itemBuilder: (_) => const [
@@ -602,6 +682,17 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                             child: _buildSearchBar(),
                           ),
                         ),
+                        if (Platform.isAndroid &&
+                            widget.store.alerts &&
+                            _bgFreezeDetected &&
+                            !_freezeBannerDismissed)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              child: _buildBgFreezeBanner(),
+                            ),
+                          ),
                         if (items.isEmpty)
                           SliverFillRemaining(
                             hasScrollBody: false,
@@ -653,6 +744,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -1143,6 +1235,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                 if (mounted) {
                   _load();
                   unawaited(_loadMyProfile());
+                  unawaited(_syncNativeAuth());
                 }
               }),
               const Divider(indent: 60, height: 0.5, thickness: 0.5),
@@ -1184,6 +1277,81 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     );
   }
 
+  Widget _buildBgFreezeBanner() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: AppColors.warnBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.warn.withValues(alpha: 0.35),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.bolt_rounded, size: 19, color: AppColors.warnText),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '系统在后台冻结了连接，切出后无法收消息',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.warnText,
+                  ),
+                ),
+                if (_oemHint.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    _oemHint,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.ink2,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          SpringTap(
+            onTap: () => unawaited(ChatSocket.device
+                .invokeMethod('openOemBackgroundSettings')
+                .catchError((_) {})),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.card,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Text(
+                '去开启',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.accentText,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            icon: const Icon(Icons.close_rounded,
+                size: 16, color: AppColors.slate500),
+            tooltip: '关闭提示',
+            onPressed: () => setState(() => _freezeBannerDismissed = true),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSearchBar() {
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
@@ -1220,6 +1388,9 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   }
 
   Widget _buildStatus() {
+    final label = _online
+        ? '在线'
+        : (_status == 'connecting' ? '连接中' : '重连中');
     return SpringTap(
       onTap: _online ? null : () => socket.ensureConnected(),
       pressedScale: 0.92,
@@ -1242,7 +1413,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             ),
             const SizedBox(width: 5),
             Text(
-              _online ? '在线' : '重连中',
+              label,
               style: const TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,

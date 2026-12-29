@@ -576,86 +576,88 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
-      body: Stack(
+      body: Column(
         children: [
-          Positioned(
-            top: -80,
-            left: -60,
-            child: IgnorePointer(
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [Color(0x1E007AFF), Color(0x00007AFF)],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: 40,
-            right: -80,
-            child: IgnorePointer(
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [Color(0x1A5E5CE6), Color(0x005E5CE6)],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // Messages scroll cleanly underneath BOTH top glass header AND floating bottom composer dock
-          Positioned.fill(
-            child: _loading
-                ? const Center(
-                    child: SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2.4),
-                    ),
-                  )
-                : _messages.isEmpty
-                    ? Center(
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.only(
-                              top: topPad + 66, bottom: 100),
-                          child: const AppEmptyState(
-                            icon: Icons.chat_bubble_outline_rounded,
-                            title: '还没有消息',
-                            description: '发一条消息，开始这段对话吧。',
+          Expanded(
+            child: ClipRect(
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: -80,
+                    left: -60,
+                    child: IgnorePointer(
+                      child: Container(
+                        width: 240,
+                        height: 240,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: [Color(0x1E007AFF), Color(0x00007AFF)],
                           ),
                         ),
-                      )
-                    : NotificationListener<ScrollMetricsNotification>(
-                        onNotification: _onLayoutChange,
-                        child: _buildMessageList(rows, topPad),
                       ),
-          ),
-          if (!online)
-            Positioned(
-              top: topPad + 62,
-              left: 0,
-              right: 0,
-              child: _buildOfflineBanner(),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 40,
+                    right: -80,
+                    child: IgnorePointer(
+                      child: Container(
+                        width: 240,
+                        height: 240,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: [Color(0x1A5E5CE6), Color(0x005E5CE6)],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: _loading
+                        ? const Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2.4),
+                            ),
+                          )
+                        : _messages.isEmpty
+                            ? Center(
+                                child: SingleChildScrollView(
+                                  padding: EdgeInsets.only(
+                                      top: topPad + 66, bottom: 24),
+                                  child: const AppEmptyState(
+                                    icon: Icons.chat_bubble_outline_rounded,
+                                    title: '还没有消息',
+                                    description: '发一条消息，开始这段对话吧。',
+                                  ),
+                                ),
+                              )
+                            : NotificationListener<ScrollMetricsNotification>(
+                                onNotification: _onLayoutChange,
+                                child: _buildMessageList(rows, topPad),
+                              ),
+                  ),
+                  if (!online)
+                    Positioned(
+                      top: topPad + 62,
+                      left: 0,
+                      right: 0,
+                      child: _buildOfflineBanner(),
+                    ),
+                  if (!_loading && !_atBottom)
+                    Positioned(
+                      right: 16,
+                      bottom: 12,
+                      child: _buildJumpToBottom(),
+                    ),
+                ],
+              ),
             ),
-          if (!_loading && !_atBottom)
-            Positioned(
-              right: 16,
-              bottom: MediaQuery.paddingOf(context).bottom + 84,
-              child: _buildJumpToBottom(),
-            ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: _buildInputBar(),
           ),
+          _buildInputBar(),
         ],
       ),
     );
@@ -715,10 +717,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget _buildMessageList(List<_Row> rows, double topPad) {
     final showHistoryHeader = _hasMore || _loadingMore;
     final offset = showHistoryHeader ? 1 : 0;
-    final bottomPad = MediaQuery.paddingOf(context).bottom + 94;
     return ListView.builder(
       controller: _scroll,
-      padding: EdgeInsets.only(top: topPad + 72, bottom: bottomPad),
+      padding: EdgeInsets.only(top: topPad + 72, bottom: 14),
       itemCount: rows.length + offset,
       itemBuilder: (context, index) {
         if (showHistoryHeader && index == 0) return _buildHistoryHeader();
@@ -851,16 +852,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildInputBar() {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-        child: LiquidGlass(
-          borderRadius: BorderRadius.circular(30),
-          blur: 30,
-          tint: const Color(0xC2FFFFFF),
-          boxShadow: AppColors.dockShadow,
-          padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+    return Container(
+      key: const ValueKey('chat-input-bar'),
+      decoration: const BoxDecoration(
+        color: Color(0xFFF6F7FA),
+        border: Border(
+          top: BorderSide(color: AppColors.separator, width: 0.5),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x0A0F1423),
+            blurRadius: 10,
+            offset: Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [

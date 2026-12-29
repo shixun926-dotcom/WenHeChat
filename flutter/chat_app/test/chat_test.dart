@@ -89,8 +89,8 @@ void main() {
       () async {
     final info = UpdateInfo.fromJson({
       'platform': 'android',
-      'latestVersion': '0.4.1',
-      'latestBuild': 10,
+      'latestVersion': '0.4.5',
+      'latestBuild': 14,
       'force': true,
       'releaseNotes': '新版本说明',
       'downloadUrl': 'https://example.com/WenHeChat.apk',
@@ -101,8 +101,8 @@ void main() {
     expect(info.hasUpdate, isTrue);
     expect(info.force, isTrue);
     expect(info.isNewerThan('0.3.2', 5), isTrue);
-    expect(info.isNewerThan('0.4.0', 9), isTrue);
-    expect(info.isNewerThan('0.4.1', 10), isFalse);
+    expect(info.isNewerThan('0.4.4', 13), isTrue);
+    expect(info.isNewerThan('0.4.5', 14), isFalse);
     expect(info.isNewerThan('0.3.2', 0), isTrue);
     expect(info.isNewerThan('0.5.0', 0), isFalse);
 
@@ -117,8 +117,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.4.2',
-          'latestBuild': 11,
+          'latestVersion': '0.4.6',
+          'latestBuild': 15,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -138,11 +138,11 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.4.2');
+    expect(result.latestVersion, '0.4.6');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.4.1'));
-    expect(seen.single, contains('build=10'));
+    expect(seen.single, contains('currentVersion=0.4.5'));
+    expect(seen.single, contains('build=14'));
   });
 
   test('detectImageType infers MIME type from magic bytes and sends proper Content-Type',

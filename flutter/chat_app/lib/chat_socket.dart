@@ -19,6 +19,7 @@ class ChatSocket {
   WebSocketChannel? _channel;
   StreamSubscription? _subscription;
   Timer? _retryTimer;
+  Timer? _pongWatchdog;
   int _attempt = 0;
   bool _disposed = false;
   bool _connecting = false;
@@ -33,6 +34,8 @@ class ChatSocket {
       StreamController<UpdateInfo>.broadcast();
   final StreamController<int> _updateProgress =
       StreamController<int>.broadcast();
+  final StreamController<Map<String, dynamic>> _updateState =
+      StreamController<Map<String, dynamic>>.broadcast();
   final List<String> _pendingCallActions = [];
   final Map<String, Map<String, dynamic>> _incomingCalls = {};
   String? _pendingAutoAcceptCallId;
@@ -45,6 +48,15 @@ class ChatSocket {
     if (Platform.isAndroid || Platform.isIOS) {
       device.setMethodCallHandler((call) async {
         if (_disposed) return;
+        if (call.method == 'updateState' && call.arguments is Map) {
+          final map = Map<String, dynamic>.from(call.arguments as Map);
+          if (!_updateState.isClosed) _updateState.add(map);
+          final pct = map['progress'];
+          if (pct is num && !_updateProgress.isClosed) {
+            _updateProgress.add(pct.toInt());
+          }
+          return;
+        }
         if (call.method == 'updateProgress') {
           final pct = call.arguments is num ? (call.arguments as num).toInt() : 0;
           if (!_updateProgress.isClosed) _updateProgress.add(pct);
@@ -318,6 +330,7 @@ class ChatSocket {
   Stream<int> get openConversations => _openConversations.stream;
   Stream<UpdateInfo> get updates => _updates.stream;
   Stream<int> get updateProgress => _updateProgress.stream;
+  Stream<Map<String, dynamic>> get updateState => _updateState.stream;
   String get lastStatus => _lastStatus;
   bool get isConnected => _lastStatus == 'connected';
 
@@ -329,6 +342,7 @@ class ChatSocket {
 
   Future<void> connect() async {
     if (_disposed || _connecting) return;
+    _pongWatchdog?.cancel();
     _endCall();
     _emitStatus('connecting');
     _connecting = true;
@@ -358,6 +372,9 @@ class ChatSocket {
       }
       _attempt = 0;
       _emitStatus('connected');
+      if (Platform.isAndroid) {
+        unawaited(device.invokeMethod('wsAlive').catchError((_) {}));
+      }
       if (Platform.isAndroid || Platform.isIOS) {
         channel.sink.add(jsonEncode({
           'type': 'call',
@@ -391,15 +408,34 @@ class ChatSocket {
     }
   }
 
-  /// App 回到前台或手动触发重连时调用；已连接则不做任何事。
+  /// App 回到前台或手动触发重连时调用：已连接则主动发一次 ping 探活，3 秒无 pong 立即重连。
   Future<void> ensureConnected() async {
-    if (_disposed || _connecting || _lastStatus == 'connected') return;
+    if (_disposed || _connecting) return;
+    if (_lastStatus == 'connected' && _channel != null) {
+      try {
+        _channel!.sink.add(jsonEncode({
+          'type': 'ping',
+          'ts': DateTime.now().millisecondsSinceEpoch,
+        }));
+        _pongWatchdog?.cancel();
+        _pongWatchdog = Timer(const Duration(seconds: 3), () {
+          if (_disposed || _connecting) return;
+          _attempt = 0;
+          _retryTimer?.cancel();
+          unawaited(connect());
+        });
+        return;
+      } catch (_) {
+        // 发送探测帧失败说明底层连接已断开，直接进入重连。
+      }
+    }
     _attempt = 0;
     _retryTimer?.cancel();
     await connect();
   }
 
   void _onData(dynamic raw) {
+    _pongWatchdog?.cancel();
     Map<String, dynamic> frame;
     try {
       frame = jsonDecode(raw as String) as Map<String, dynamic>;
@@ -407,6 +443,9 @@ class ChatSocket {
       return;
     }
     final type = frame['type'] as String? ?? '';
+    if (type == 'pong' || type == 'connected') {
+      return;
+    }
     if (type == 'call') {
       _signal(frame);
       return;
@@ -418,6 +457,9 @@ class ChatSocket {
     }
     if (type == 'ping') {
       _channel?.sink.add(jsonEncode({'type': 'pong', 'ts': frame['ts']}));
+      if (Platform.isAndroid) {
+        unawaited(device.invokeMethod('wsAlive').catchError((_) {}));
+      }
       return;
     }
     if (type == 'update') {
@@ -433,6 +475,9 @@ class ChatSocket {
       return;
     }
     if (type == 'message') {
+      if (Platform.isAndroid) {
+        unawaited(device.invokeMethod('wsAlive').catchError((_) {}));
+      }
       final payload = frame['message'];
       if (payload is Map<String, dynamic> && !_messages.isClosed) {
         _messages.add(ChatMessage.fromJson(payload));
@@ -442,12 +487,14 @@ class ChatSocket {
 
   void _onError(Object error) {
     if (_disposed) return;
+    _pongWatchdog?.cancel();
     _emitStatus('reconnecting');
     _scheduleRetry();
   }
 
   void _onDone() {
     if (_disposed) return;
+    _pongWatchdog?.cancel();
     _emitStatus('reconnecting');
     _scheduleRetry();
   }
@@ -471,6 +518,7 @@ class ChatSocket {
       device.setMethodCallHandler(null);
     }
     _retryTimer?.cancel();
+    _pongWatchdog?.cancel();
     _subscription?.cancel();
     _channel?.sink.close();
     _messages.close();
@@ -478,5 +526,6 @@ class ChatSocket {
     _openConversations.close();
     _updates.close();
     _updateProgress.close();
+    _updateState.close();
   }
 }

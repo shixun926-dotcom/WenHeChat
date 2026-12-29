@@ -7,10 +7,12 @@ import 'package:chat_app/screens/login_screen.dart';
 import 'package:chat_app/screens/profile_edit_screen.dart';
 import 'package:chat_app/store.dart';
 import 'package:chat_app/theme.dart';
+import 'package:chat_app/utils/ui.dart';
 import 'package:chat_app/widgets/app_avatar.dart';
 import 'package:chat_app/widgets/contacts_sheet.dart';
 import 'package:chat_app/widgets/liquid_glass.dart';
 import 'package:chat_app/widgets/message_bubble.dart';
+import 'package:chat_app/widgets/sheet_parts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -208,6 +210,11 @@ void main() {
     expect(find.text('第一行\n第二行'), findsOneWidget);
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
         isEmpty);
+    // 消息列表展示区域严格位于输入框上方，滚动时绝不穿过打字框
+    final listBottom = tester.getBottomLeft(find.byType(ListView)).dy;
+    final inputTop =
+        tester.getTopLeft(find.byKey(const ValueKey('chat-input-bar'))).dy;
+    expect(listBottom, lessThanOrEqualTo(inputTop));
   });
 
   testWidgets(
@@ -325,6 +332,25 @@ void main() {
     expect(find.text('性别'), findsOneWidget);
     expect(find.text('地区'), findsOneWidget);
     expect(find.text('个性签名'), findsOneWidget);
+  });
+
+  testWidgets('Logout confirmation sheet uses AppSheet surface and centered handle',
+      (tester) async {
+    await openList(tester);
+    await tester.tap(find.text('我'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppSheet), findsOneWidget);
+    expect(find.text('退出后需要重新输入账号密码，聊天记录不会丢失。'), findsOneWidget);
+    expect(find.text('取消'), findsOneWidget);
+    final handleBox = tester.getSize(
+      find.descendant(of: find.byType(SheetHandle), matching: find.byType(Container)),
+    );
+    expect(handleBox.width, 38.0);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppSheet), findsNothing);
   });
 
   test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {

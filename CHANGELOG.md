@@ -4,6 +4,25 @@
 
 ---
 
+## v0.4.5 · 2026-12-29 — Android 后台持久保活、抗切换断点续传更新、Windows 布局修复 & 底部弹窗完善
+
+完整发布记录见 [docs/chat-0.4.5.md](docs/chat-0.4.5.md)（含 [v0.4.2](docs/chat-0.4.2.md)、[v0.4.3](docs/chat-0.4.3.md)、[v0.4.4](docs/chat-0.4.4.md) 演进）。
+
+- **版本号**：统一升至 **`0.4.5`**（Android `0.4.5+14` / Windows `0.4.5.0`），与 `v0.4.1` 服务端完全兼容。
+- **Android 后台持久在线与实时消息提醒重构**：
+  - 原生层新增 `remoteMessaging` 前台服务（`ChatNotifyService`），独立于 Flutter UI 线程维护纯 Kotlin RFC-6455 TLS WebSocket 长连接、30 秒心跳应答、网络切换（Wi-Fi/5G）立即重连与未读补拉；保活通知升级为 `IMPORTANCE_LOW` + `FOREGROUND_SERVICE_IMMEDIATE` 并配置 `stopWithTask="false"`。
+  - 新增 `KeepaliveReceiver` 2 分钟低功耗 `AlarmManager.setAndAllowWhileIdle` 兜底唤醒、`UnreadJob` 独立本地凭据与 200 条消息 ID 去重，主页按返回键改用 `moveTaskToBack(true)` 转入后台驻留不销毁连接。
+  - 新增国产 ROM 后台冻结自动检测与荣耀 / 华为 / 小米 / OPPO / vivo「应用启动管理 / 后台运行权限」一键直达入口，消息页冻结告警横幅与设置页「后台在线 / 曾被冻结」实时徽标。
+- **应用内更新抗切换下载与断点续传（Android）**：
+  - 直连默认托管至 Android 系统 `DownloadManager`（切软件、锁屏不中断，完成自动校验 SHA-256 并调起安装器）；代理或异常时自动降级至前台服务 + `.part` HTTP `Range` 断点续传，支持已下载字节进度显示、「继续下载」与回前台自动续传；已校验 APK 长期缓存，授权「安装未知应用」返回自动继续安装。
+- **双端界面与布局修复**：
+  - 修复 Android 聊天列表上滑穿过底部输入框的问题（`Column(Expanded(ClipRect(ListView)), InputBar)`）。
+  - 修复 Android「退出登录」与「开始新对话」底部弹窗因透明主题透出底层导航栏及 `SheetHandle` 横向拉伸问题，统一使用 `AppSheet` 高对比度毛玻璃卡片并补齐自动化回归测试。
+  - 修复 Windows 端 `chat.css` 在长聊天记录下 `body` / `#app` 隐式 Grid 行高被撑爆导致底部打字框与左下角个人设置栏被顶出窗口的问题，同步修正文件气泡下载箭头方向。
+- **验证**：Windows `node --check`、无头 Edge 60 条长消息盒模型实测与 `build.ps1` 构建通过；Flutter `flutter analyze` 0 error / 0 warning、`flutter test` **18 通过 / 1 可选跳过**；线上双端 SHA-256、Range `206` 及 `/api/chat/update` 验收通过。
+
+---
+
 ## v0.4.1 · 2026-12-29 — 应用内注册、微信式个人页 & 图片/头像上传修复
 
 完整说明与校验值见 [docs/chat-0.4.1.md](docs/chat-0.4.1.md)。

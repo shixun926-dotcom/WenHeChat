@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: System.Reflection.AssemblyVersion("0.4.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.5.0")]
 [assembly: System.Reflection.AssemblyTitle("WenHeChat")]
 [assembly: System.Reflection.AssemblyProduct("WenHeChat")]
 
@@ -157,18 +157,27 @@ sealed class ChatWindow : Form
         string tempZip = Path.Combine(Path.GetTempPath(), "WenHeChat-update-" + version + ".zip");
         string stageDir = Path.Combine(Path.GetTempPath(), "WenHeChat-update-" + version);
         try {
-            if (File.Exists(tempZip)) File.Delete(tempZip);
             if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true);
 
             core.PostWebMessageAsString("updateProgress:0");
             string actualSha = await Task.Run(() => {
+                // 若此前已下载且通过 SHA-256 校验，直接复用避免重复下载
+                if (File.Exists(tempZip)) {
+                    try {
+                        string cached = ComputeSha256(tempZip);
+                        if (string.Equals(cached, expectedSha, StringComparison.OrdinalIgnoreCase)) {
+                            return cached;
+                        }
+                    } catch { }
+                    try { File.Delete(tempZip); } catch { }
+                }
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = 30000;
                 req.ReadWriteTimeout = 60000;
                 req.AllowAutoRedirect = true;
-                req.UserAgent = "WenHeChat-Updater/0.4.1";
+                req.UserAgent = "WenHeChat-Updater/0.4.5";
                 if (proxy != "") req.Proxy = new WebProxy("http://" + proxy);
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var input = resp.GetResponseStream())
