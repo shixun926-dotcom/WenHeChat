@@ -8,7 +8,7 @@
 
 打通站点账号 · 实时消息 · 私密文件传输 · 单聊音视频通话 · 可切换白名单准入
 
-[![Version](https://img.shields.io/badge/version-v0.4.5-0071ec.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.4.6-0071ec.svg)](CHANGELOG.md)
 [![Windows](https://img.shields.io/badge/Windows-x64%20WebView2-112c42.svg)](desktop/chat)
 [![Android](https://img.shields.io/badge/Android-Flutter%203.50-02569B.svg)](flutter/chat_app)
 [![iOS](https://img.shields.io/badge/iOS-Ready%20for%20Sign-555555.svg)](#ios-支持与路线图)
@@ -27,8 +27,8 @@
 
 **WenHeChat** 直接复用现有 Spring Boot 网站的账号体系（手机号 / 邮箱一键登录），用极致精简的工程实现双端体验：
 
-- 🪟 **超轻量 Windows 桌面端**：基于 .NET Framework 4.8 + 系统自带 WebView2，核心压缩包仅 **~644 KiB**，双击即用，无需随包塞进几百 MB 的浏览器内核。
-- 📱 **原生体验 Android 客户端**：基于 Flutter 构建，与桌面端共用蓝灰配色、渐变头像和分组气泡，支持消息分页、未读角标、后台定时提醒、系统级文件保存与**应用内版本更新**。
+- 🪟 **超轻量 Windows 桌面端**：基于 .NET Framework 4.8 + 系统自带 WebView2，核心压缩包仅 **~653 KiB**，双击即用，无需随包塞进几百 MB 的浏览器内核。
+- 📱 **原生体验 Android 客户端**：基于 Flutter 构建，采用 Apple HIG / Liquid Glass 双层毛玻璃视觉，内置应用内注册、原生 `remoteMessaging` 后台持久保活、抗切换断点续传更新、系统级文件保存与离线本地全文搜索。
 - 🎥 **全端音视频深度适配**：共享 WebRTC 媒体层支持回声消除/降噪/自动增益、摄像头前后/多设备无缝切换、扬声器/听筒路由、摄像头缺失自动降级语音通话、Windows 本地设备自检与 iOS `WKWebView` 媒体容器。
 - 🐱 **全新猫咪视觉与混合图标**：全端统一为 **WenHeChat** 猫咪 Logo，`v0.3.2` 升级 Windows `.exe` 为 **6 档 32bpp DIB BMP + 256px PNG 混合格式 Win32 ICO**，兼容各类资源管理器与任务栏缓存视图。
 - 🔄 **应用内自动更新推送**：`v0.3.2` 起内置版本清单、WebSocket 实时发版广播、主/备镜像下载、**严格 SHA-256 校验** 与 Windows/Android 原生覆盖升级流程（iOS 跳转 HTTPS 链接）。
@@ -58,17 +58,19 @@
 
 | 能力 | Windows x64 | Android | 说明 |
 |---|:---:|:---:|---|
-| 站点账号互通登录（手机号 / 邮箱） | ✅ | ✅ | 共用网站账号与昵称，支持自定义 HTTPS 服务器地址 |
-| 单聊 / 群聊与联系人搜索 | ✅ | ✅ | 按昵称或账号搜索成员，群聊支持上限控制 |
+| 站点账号互通（登录 / 注册 / 找回密码） | ✅ | ✅ | 共用网站账号与昵称，支持滑动验证与 60s 验证码注册/重置密码、自定义 HTTPS 服务器地址 |
+| 单聊 / 群聊与微信式通讯录 | ✅ | ✅ | 按昵称或账号搜索成员、好友资料卡（仅暴露 `WH-XXXX` 聊天号）与 512px 头像/签名/性别/地区编辑 |
 | 实时消息与历史分页 | ✅ | ✅ | WebSocket 心跳保活、指数退避重连、未读数同步、`clientMsgId` 幂等去重 |
-| 图片消息与全屏预览 | ✅ | ✅ | 沿用现有 OSS 图片通道，支持缩放预览 |
+| **消息撤回与引用回复** | ✅ | ✅ | 2 分钟内撤回文本/图片/文件并自动清理私有附件与同步引用；气泡内嵌引用卡片，点击自动翻页定位高亮原消息 |
+| **细化已读回执** | ✅ | ✅ | WS 实时推进游标；单聊区分 `✓ 未读` / `✓✓ 已读`，群聊显示「N 人已读 / 全部已读」并可点击查看已读/未读成员详情 |
+| **本地消息全文搜索** | ✅ IndexedDB | ✅ 本地索引 | 按账号持久化本地聊天索引、空格多词 AND 检索、会话列表全局命中高亮跳转与会话内 `Ctrl+F` / 顶栏搜索 |
+| 图片消息与全屏预览 | ✅ | ✅ | `/oss-img/` 同源内联反代防裂图、256px 缩略图（缩小约 66 倍）与全屏缩放预览 |
 | **私密文件收发（1 B – 20 MiB）** | ✅ | ✅ | 服务端磁盘独立存储，下载时再次校验登录、准入与会话成员身份 |
 | **1v1 语音 / 视频通话** | ✅ | ✅ | WebRTC 端对端媒体 + 回声消除/降噪/自动增益、摄像头切换/降级语音、扬声器路由、设备自检与 8 秒断线宽限 |
-| **应用内版本更新** | ✅ 自动重启 | ✅ 自动拉起安装器 | 启动/登录检查 + WS 实时推送 + 备用镜像 + 严格 SHA-256 校验（iOS 跳转外部 HTTPS 更新页） |
+| **应用内版本更新** | ✅ 自动重启 | ✅ 抗切换续传安装 | 启动/登录检查 + WS 实时推送 + 系统 `DownloadManager` / `.part` HTTP Range 断点续传 + 严格 SHA-256 校验与已校验包复用 |
 | **HTTP 代理与网络诊断** | ✅ | ✅ | 桌面端留空走系统代理并内置只读 CORS/版本诊断；安卓留空直连 |
-| **新消息通知** | ✅ 托盘 | ✅ 实时 + 后台 | 安卓后台约每 15 分钟检查未读（通知不展示正文，保护隐私） |
+| **新消息通知与后台保活** | ✅ 托盘 | ✅ 原生常驻 + 兜底 | 安卓原生 `remoteMessaging` 前台长连接 + 2 分钟低功耗唤醒兜底 + 国产 ROM 后台权限一键直达（通知不展示正文，保护隐私） |
 | **授权白名单管理** | ✅ | ✅ | 应用内输入独立管理员令牌管理成员，严格模式下移除后实时踢下线 |
-| **统一昵称同步** | ✅ | ✅ | 修改后同步到网站与聊天，历史消息保留发送时原昵称 |
 | **iOS APNs / CallKit / 媒体层** | — | — | `PushManager` / `CallKitManager` / `CallViewController` 代码已就绪，待 macOS/Xcode 签名与真机验收 |
 
 ---
@@ -131,6 +133,11 @@ flowchart LR
 
 | 版本 | 发布时间 | 定位 | 关键更新 |
 |---|---|---|---|
+| **v0.4.6** | `2026-12-29` | 撤回、引用、已读回执与本地全文搜索 | 全栈新增 **2 分钟消息撤回**（自动清理私有附件、排除未读并同步引用为「原消息已撤回」）、**引用回复**（文本/图片/文件携带 `replyToId`，点击气泡内引用卡片自动翻页高亮原消息）、**已读回执细化**（WS 实时广播 `read` 游标，单聊未读/已读 `✓✓`，群聊显示「N 人已读 / 全部已读」及已读/未读成员详情）与**本地消息全文搜索**（Android 原子 JSON 索引 / Windows `IndexedDB`，支持全局检索与会话内 `Ctrl+F`）。[更新说明](docs/chat-0.4.6.md) |
+| **v0.4.5** | `2026-12-29` | 底部弹窗修复 & 稳定化汇总 | 修复 Android「退出登录」与「开始新对话」底部弹窗因透明主题透出底层导航栏及 `SheetHandle` 横拉变形问题，统一采用高对比度 `AppSheet` 毛玻璃卡片并补齐回归测试。[更新说明](docs/chat-0.4.5.md) |
+| **v0.4.4** | `2026-12-29` | 后台保活升级 & Windows 布局修复 | Android 保活通道升级 `keepalive_v2` + `FOREGROUND_SERVICE_IMMEDIATE` + `KeepaliveReceiver` 2 分钟兜底唤醒 + 国产 ROM（荣耀/华为/小米/OPPO/vivo）后台冻结检测与权限直达；修复 Windows 长聊天记录下 CSS Grid 隐式行高顶出底部输入框与个人栏的问题。[更新说明](docs/chat-0.4.4.md) |
+| **v0.4.3** | `2026-12-29` | 原生持久长连接 & 抗切换续传更新 | Android 原生 `remoteMessaging` 前台服务独立维护纯 Kotlin RFC-6455 WebSocket 长连接、返回键退居后台驻留不销毁引擎；应用内更新直连托管系统 `DownloadManager`、代理场景降级 `.part` HTTP Range 断点续传。[更新说明](docs/chat-0.4.3.md) |
+| **v0.4.2** | `2026-12-29` | 后台提醒、断点续传与防穿模修复 | 引入 Android 前台更新下载保活、已校验 APK 本地复用（授完安装权限免重下）、高优先级消息横幅渠道 `messages_v2`；双端重构聊天页布局彻底修复消息上滑穿过打字框。[更新说明](docs/chat-0.4.2.md) |
 | **v0.4.1** | `2026-12-29` | 内置注册、微信式个人页与上传修复 | 双端登录页新增「登录 \| 注册」与「忘记密码」（支持滑动验证与 60s 验证码，注册自动登录）；重构「我」与「个人信息」为微信式极简分组行，去除冗余说明文案并点击单项即改即存；修复 Windows 端 `/api/auth/avatar` 跨域 403 与 Flutter 端图片上传默认 MIME 被拒问题，后端改为魔数校验。[更新说明](docs/chat-0.4.1.md) |
 | **v0.4.0** | `2026-12-29` | 通讯录、资料系统与图片修复 | 新增 `/oss-img/` 同源内联反代彻底修复 OSS 强制下载/代理裂图，头像缩略图缩小 66 倍；上线微信式通讯录（Windows 分段栏 / Flutter 三栏导航）、好友资料页、512px 压缩头像与签名/性别/地区编辑；功能性图标改灰白单色。[更新说明](docs/chat-0.4.0.md) |
 | **v0.3.5** | `2026-12-29` | Liquid Glass 旗舰视觉 | 参考 `dickwu/apple-design-skill` 完成 Windows、共享通话界面与 Flutter 全端 Apple HIG / Liquid Glass 重绘、自动深色模式、弹性动效与无障碍回退；修复对比度、窄屏溢出与无障碍语义。 |
@@ -142,7 +149,7 @@ flowchart LR
 | **v0.2.0** | `2026-12-21` | 体验打磨 & 开放注册互通 | 默认开放给所有非游客注册用户（`require-whitelist: false`，保留严格模式开关）；完善 Slate 单色系视觉规范、会话搜索、呼吸骨架屏、消息发送失败重试与乐观更新体验。 |
 | **v0.1.0** | `2026-12-21` | 首个可用版本 | 搭建 Spring Boot 聊天核心模块（5 张 `chat_*` 表 + 一次性票据 WebSocket）与 Flutter Android 客户端，支持单聊/群聊、文字/图片消息、联系人选择、历史分页、未读计数与图片全屏预览。 |
 
-> **向后兼容性**：`v0.4.1` / `v0.4.0` / `v0.3.5` / `v0.3.4` / `v0.3.3` / `v0.3.2` / `v0.3.1` / `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。`v0.3.2+` 客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
+> **向后兼容性**：`v0.4.6` 服务端新增的 `reply_to_id` 与 `recalled_at` 均为可空列，与 `v0.4.5` ~ `v0.3.0` 客户端完全互通；`v0.2.0` 安卓客户端仍可与服务端互通文字和图片消息。`v0.3.2+` 客户端支持应用内直接收到后续版本更新提醒并校验下载安装。
 
 ---
 
@@ -172,12 +179,16 @@ WenHeChat/
 │   ├── src/main/                 # ChatService / ApnsClient / ChatUpdateService / WS / Calls
 │   └── src/test/                 # 集成、APNs、更新清单与多设备通话信令测试
 ├── docs/
-│   ├── chat-0.3.4.md             # Windows 与 Android 界面更新说明
-│   ├── chat-0.3.3.md             # v0.3.3 全端 Slate 单色系 UI 升级说明
-│   ├── chat-0.3.2.md             # v0.3.2 音视频适配、混合图标、应用内更新与发版指南
-│   ├── chat-0.3.1.md             # v0.3.1 更新说明、部署状态与验收清单
+│   ├── DEVELOPMENT.md            # 项目开发与运维文档（最新至 v0.4.6）
+│   ├── chat-0.4.6.md             # v0.4.6 撤回、引用回复、已读回执细化与本地全文搜索
+│   ├── chat-0.4.5.md             # v0.4.5 底部弹窗毛玻璃修复与稳定化汇总
+│   ├── chat-0.4.4.md             # v0.4.4 后台保活升级、ROM 权限直达与 Windows 布局修复
+│   ├── chat-0.4.3.md             # v0.4.3 原生后台长连接与抗切换续传更新
+│   ├── chat-0.4.2.md             # v0.4.2 前台下载保活、高优先级通知与聊天防穿模
+│   ├── chat-0.4.1.md             # v0.4.1 应用内注册、微信式个人页与图片上传修复
+│   ├── chat-0.4.0.md             # v0.4.0 通讯录、资料系统与 /oss-img/ 内联反代
+│   ├── chat-0.3.0.md ~ 0.3.4.md  # v0.3.x 跨端演进、音视频、Slate/Liquid Glass 与部署手册
 │   ├── ios-apns-callkit.md       # iOS APNs 与 PushKit/CallKit 配置指南
-│   ├── chat-0.3.0.md             # 基础安装、环境变量、部署与回退手册
 │   └── screenshots/              # 界面截图
 ├── CHANGELOG.md                  # 详细版本更新日志
 └── LICENSE                       # MIT + NO CLAUDE License (MITNC-1.0)
@@ -195,7 +206,7 @@ WenHeChat/
 ./desktop/chat/build.ps1
 ```
 
-脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 6 档 DIB BMP + 256px PNG 混合格式 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.3.4-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
+脚本会自动校验 NuGet `Microsoft.Web.WebView2` SDK SHA-256 摘要，从 `desktop/chat/web/logo.png` 生成 6 档 DIB BMP + 256px PNG 混合格式 `chat.ico`，编译 `WenHeChat.exe` 并输出 `WenHeChat-0.4.6-win-x64.zip`。解压全部文件后运行 `WenHeChat.exe`（保留同目录 DLL、许可证与 `web/`）。
 
 ### 2. Android 客户端测试与构建
 

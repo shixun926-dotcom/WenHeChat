@@ -534,6 +534,23 @@ aside header h1{font-size:26px;font-weight:700;letter-spacing:-0.025em;color:var
 #thread > header small{font-size:12px;color:var(--label-2)}
 
 .timeline{position:relative;flex:1 1 0%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.timeline.searching #history{padding-top:128px}
+.threadSearchBar{
+  position:absolute;top:68px;left:0;right:0;z-index:11;
+  display:flex;align-items:center;gap:8px;
+  padding:8px 16px;
+  background:var(--glass-bg-strong);
+  -webkit-backdrop-filter:blur(26px) saturate(185%);
+  backdrop-filter:blur(26px) saturate(185%);
+  border-bottom:0.5px solid var(--separator);
+}
+.threadSearchBar > svg{width:16px;height:16px;flex:none;color:var(--label-2)}
+.threadSearchBar input{
+  flex:1;margin:0;padding:6px 10px;border-radius:var(--r-pill);
+  background:var(--fill-2);font-size:13px;border:1px solid transparent;
+}
+.threadSearchBar input:focus{background:var(--bg-cell);border-color:var(--separator);box-shadow:none}
+#threadSearchCount{flex:none;min-width:28px;text-align:center;font-weight:600;color:var(--label-2)}
 #history{
   flex:1 1 0%;min-height:0;
   padding:82px 5% 18px;
@@ -566,7 +583,90 @@ aside header h1{font-size:26px;font-weight:700;letter-spacing:-0.025em;color:var
 .cluster{display:flex;flex-direction:column;align-items:flex-start;max-width:72%;gap:3px}
 .mine .cluster{align-items:flex-end}
 .meta{font-size:11.5px;font-weight:500;color:var(--label-2);padding:0 6px}
-.sent{font-size:11px;color:var(--label-2)}
+.sent{font-size:11px;color:var(--label-2);display:inline-flex;align-items:center;gap:3px}
+.sent.read{color:var(--accent-text);font-weight:600}
+.sent.clickable{cursor:pointer}
+.sent.clickable:hover{text-decoration:underline}
+
+/* Recalled System Pill */
+.recalledRow{
+  display:flex;justify-content:center;margin:10px 0;
+  animation:msgPop 0.22s var(--ease-sheet) both;
+}
+.recalledRow span{
+  padding:3px 12px;border-radius:var(--r-pill);
+  background:var(--fill-2);color:var(--label-2);font-size:12px;
+}
+
+/* Message Bubble Row + Hover Actions */
+.bubbleRow{display:flex;align-items:center;gap:6px;max-width:100%}
+.mine .bubbleRow{flex-direction:row-reverse}
+.msgActions{
+  display:inline-flex;align-items:center;gap:4px;flex:none;
+  opacity:0;pointer-events:none;
+  transition:opacity var(--dur-fast) ease;
+}
+.entry:hover .msgActions,.entry:focus-within .msgActions{opacity:1;pointer-events:auto}
+.msgActBtn{
+  padding:4px 8px;font-size:11.5px;font-weight:500;
+  border-radius:var(--r-pill);background:var(--glass-bg-strong);
+  border:0.5px solid var(--glass-rim);color:var(--label-2);
+  display:inline-flex;align-items:center;gap:3px;box-shadow:var(--sh-sm);
+}
+.msgActBtn svg{width:13px;height:13px}
+.msgActBtn:hover:not(:disabled){background:var(--bg-cell);color:var(--label)}
+.msgActBtn.dangerAct:hover:not(:disabled){color:var(--red-text);border-color:var(--red-border)}
+
+/* Quote Preview Inside Bubble */
+.quoteBlock{
+  margin-bottom:6px;padding:5px 9px;border-radius:10px;
+  border-left:2.5px solid var(--accent);
+  background:var(--fill-2);text-align:left;cursor:pointer;
+  transition:background var(--dur-fast) ease;
+}
+.quoteBlock:hover{background:var(--fill)}
+.quoteBlock strong{display:block;font-size:11.5px;font-weight:600;color:var(--accent-text);line-height:1.3}
+.quoteBlock span{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  font-size:12px;line-height:1.35;color:var(--label-2);
+}
+.quoteBlock.recalled span{font-style:italic}
+.mine .quoteBlock{border-left-color:rgba(255,255,255,0.8);background:rgba(255,255,255,0.16)}
+.mine .quoteBlock:hover{background:rgba(255,255,255,0.24)}
+.mine .quoteBlock strong{color:#ffffff}
+.mine .quoteBlock span{color:rgba(255,255,255,0.88)}
+
+/* Jump Highlight Flash */
+.entry.flash .bubble{
+  box-shadow:0 0 0 2.5px var(--accent),0 0 18px rgba(0,122,255,0.34)!important;
+}
+
+/* Quote Compose Bar */
+.replyBar{
+  display:flex;align-items:center;gap:10px;
+  margin-bottom:8px;padding:7px 10px 7px 12px;
+  border-radius:14px;background:var(--fill-2);
+  border-left:3px solid var(--accent);
+}
+.replyBarBody{flex:1;min-width:0}
+.replyBarBody strong{display:block;font-size:11.5px;color:var(--accent-text);font-weight:600}
+.replyBarBody span{display:block;font-size:12.5px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Global Local Search Hits in Sidebar */
+.searchSection{
+  padding:10px 12px 4px;font-size:11.5px;font-weight:700;
+  color:var(--label-2);letter-spacing:0.04em;
+}
+mark.hitMark{
+  background:var(--accent-soft);color:var(--accent-text);
+  font-weight:700;border-radius:3px;padding:0 2px;
+}
+
+/* Group Read Receipt Detail Dialog */
+.readGroupTitle{font-size:12.5px;font-weight:700;color:var(--label-2);margin:10px 0 6px}
+.readGroupTitle.done{color:var(--accent-text)}
+.readMemberRow{display:flex;align-items:center;gap:10px;padding:7px 4px;font-size:14px}
+.readMemberRow .avatar{width:32px;height:32px;font-size:13px}
 
 /* Authentic iMessage Bubbles */
 .bubble{

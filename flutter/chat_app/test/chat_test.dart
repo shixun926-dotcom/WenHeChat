@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:chat_app/api.dart';
 import 'package:chat_app/chat_socket.dart';
+import 'package:chat_app/local_message_store.dart';
 import 'package:chat_app/models.dart';
 import 'package:chat_app/store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,8 +90,8 @@ void main() {
       () async {
     final info = UpdateInfo.fromJson({
       'platform': 'android',
-      'latestVersion': '0.4.5',
-      'latestBuild': 14,
+      'latestVersion': '0.4.6',
+      'latestBuild': 15,
       'force': true,
       'releaseNotes': '新版本说明',
       'downloadUrl': 'https://example.com/WenHeChat.apk',
@@ -101,8 +102,8 @@ void main() {
     expect(info.hasUpdate, isTrue);
     expect(info.force, isTrue);
     expect(info.isNewerThan('0.3.2', 5), isTrue);
-    expect(info.isNewerThan('0.4.4', 13), isTrue);
-    expect(info.isNewerThan('0.4.5', 14), isFalse);
+    expect(info.isNewerThan('0.4.5', 14), isTrue);
+    expect(info.isNewerThan('0.4.6', 15), isFalse);
     expect(info.isNewerThan('0.3.2', 0), isTrue);
     expect(info.isNewerThan('0.5.0', 0), isFalse);
 
@@ -117,8 +118,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.4.6',
-          'latestBuild': 15,
+          'latestVersion': '0.4.7',
+          'latestBuild': 16,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -138,11 +139,11 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.4.6');
+    expect(result.latestVersion, '0.4.7');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.4.5'));
-    expect(seen.single, contains('build=14'));
+    expect(seen.single, contains('currentVersion=0.4.6'));
+    expect(seen.single, contains('build=15'));
   });
 
   test('detectImageType infers MIME type from magic bytes and sends proper Content-Type',
@@ -258,6 +259,60 @@ void main() {
     final client = ApiClient(baseUrl: store.baseUrl, store: store);
     expect(await client.chatEnabled(), isTrue);
     await handled;
+  });
+
+  test('LocalMessageStore persists, searches multi-token full-text, and clears recalled items',
+      () async {
+    final tmpDir = await Directory.systemTemp.createTemp('wenhe_local_idx_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    final store = LocalMessageStore(accountKey: 'acct1', customDirPath: tmpDir.path);
+    await store.init();
+    final now = DateTime.now();
+    final m1 = ChatMessage(
+      id: 10,
+      conversationId: 1,
+      senderPid: 'u1',
+      senderName: '林知夏',
+      kind: 'text',
+      content: '周三下午三点在三楼会议室评审架构方案',
+      clientMsgId: 'c10',
+      createdAt: now.subtract(const Duration(minutes: 5)),
+    );
+    final m2 = ChatMessage(
+      id: 11,
+      conversationId: 1,
+      senderPid: 'u2',
+      senderName: '小张',
+      kind: 'text',
+      content: '收到，我会带上设计稿',
+      clientMsgId: 'c11',
+      createdAt: now,
+      replyToId: 10,
+      replyTo: m1.toReplyPreview(),
+    );
+    store.upsert(1, [m1, m2]);
+    await store.flushNow();
+
+    final reloaded = LocalMessageStore(accountKey: 'acct1', customDirPath: tmpDir.path);
+    await reloaded.init();
+    expect(reloaded.totalMessageCount, 2);
+
+    // 多关键词 AND 全文检索
+    final hits = reloaded.search('会议室 架构');
+    expect(hits.length, 1);
+    expect(hits.single.message.id, 10);
+    expect(hits.single.snippet, contains('架构方案'));
+
+    // 撤回后从搜索索引中移除并同步更新引用预览
+    reloaded.markRecalled(1, 10, now);
+    expect(reloaded.search('会议室'), isEmpty);
+    final updatedReply = reloaded.messagesFor(1).firstWhere((m) => m.id == 11);
+    expect(updatedReply.replyTo?.recalled, isTrue);
+    expect(updatedReply.replyTo?.displayText, '原消息已撤回');
+
+    await reloaded.clearCurrent();
+    expect(reloaded.totalMessageCount, 0);
   });
 
   // This optional fixture is deliberately restricted to the local integration server.

@@ -33,7 +33,10 @@ class FixtureApi extends ApiClient {
             unread: 0,
             lastMessage: '好，那我们明天见！',
             lastMessageAt: DateTime.now(),
-            members: []),
+            members: [
+              Member(pid: 'me', name: '文禾', role: 'owner', lastReadMessageId: 2),
+              Member(pid: 'p2', name: '林知夏', role: 'member', lastReadMessageId: 2),
+            ]),
         Conversation(
             id: 2,
             type: 'group',
@@ -41,7 +44,11 @@ class FixtureApi extends ApiClient {
             unread: 103,
             lastMessage: '新版方案已更新',
             lastMessageAt: DateTime.now(),
-            members: [Member(pid: 'p2', name: '小张', role: 'member')]),
+            members: [
+              Member(pid: 'me', name: '文禾', role: 'owner', lastReadMessageId: 2),
+              Member(pid: 'p2', name: '小张', role: 'member', lastReadMessageId: 3),
+              Member(pid: 'p3', name: '小王', role: 'member', lastReadMessageId: 1),
+            ]),
       ];
 
   @override
@@ -101,7 +108,7 @@ class FixtureApi extends ApiClient {
 
   @override
   Future<ChatMessage> sendText(int conversationId, String content,
-          {String? clientMsgId}) async =>
+          {String? clientMsgId, int? replyToId}) async =>
       ChatMessage(
           id: 3,
           conversationId: conversationId,
@@ -110,7 +117,30 @@ class FixtureApi extends ApiClient {
           kind: 'text',
           content: content,
           clientMsgId: clientMsgId!,
-          createdAt: DateTime.now());
+          createdAt: DateTime.now(),
+          replyToId: replyToId,
+          replyTo: replyToId == null
+              ? null
+              : const ReplyPreview(
+                  id: 1,
+                  senderPid: 'p2',
+                  senderName: '小张',
+                  kind: 'text',
+                  content: '请查收',
+                ));
+
+  @override
+  Future<ChatMessage> recallMessage(int messageId) async => ChatMessage(
+      id: messageId,
+      conversationId: 1,
+      senderPid: 'me',
+      senderName: '我',
+      kind: 'text',
+      content: '',
+      clientMsgId: 'recalled-$messageId',
+      createdAt: DateTime.now(),
+      recalled: true,
+      recalledAt: DateTime.now());
 }
 
 class FixtureSocket extends ChatSocket {
@@ -351,6 +381,54 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(find.byType(AppSheet), findsNothing);
+  });
+
+  testWidgets('Chat supports quote reply, recall, group read receipts and in-chat search',
+      (tester) async {
+    await openList(tester);
+    await tester.tap(find.text('产品设计讨论'));
+    await tester.pumpAndSettle();
+
+    // 长按对方消息 -> 引用回复
+    await tester.longPress(find.text('请查收'));
+    await tester.pumpAndSettle();
+    expect(find.text('回复'), findsOneWidget);
+    expect(find.text('撤回消息'), findsNothing);
+    await tester.tap(find.text('回复'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reply-compose-bar')), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '好的我马上看');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(find.text('好的我马上看'), findsOneWidget);
+    // 群聊细化已读回执（p2 lastRead=3, p3 lastRead=1 -> 1 人已读），点击弹出详情
+    expect(find.text('1 人已读'), findsOneWidget);
+    await tester.tap(find.text('1 人已读'));
+    await tester.pumpAndSettle();
+    expect(find.text('消息已读详情'), findsOneWidget);
+    expect(find.text('已读（1）'), findsOneWidget);
+    expect(find.text('未读（1）'), findsOneWidget);
+    Navigator.of(tester.element(find.text('消息已读详情'))).pop();
+    await tester.pumpAndSettle();
+
+    // 站内本地搜索
+    await tester.tap(find.byTooltip('搜索聊天记录'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '马上看');
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索聊天记录'));
+    await tester.pumpAndSettle();
+
+    // 长按自己消息 -> 撤回消息
+    await tester.longPress(find.text('好的我马上看'));
+    await tester.pumpAndSettle();
+    expect(find.text('撤回消息'), findsOneWidget);
+    await tester.tap(find.text('撤回消息'));
+    await tester.pumpAndSettle();
+    expect(find.text('你撤回了一条消息'), findsOneWidget);
   });
 
   test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {

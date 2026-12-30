@@ -25,6 +25,8 @@
   <symbol id="cameraIcon" viewBox="0 0 24 24"><path d="M4 8h3l1.8-2.5h6.4L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13.5" r="3.5"/></symbol>
   <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   <symbol id="chevronIcon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="replyIcon" viewBox="0 0 24 24"><path d="M9 17 4 12l5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></symbol>
+  <symbol id="undoIcon" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
 </svg>
 <main id="welcome">
 <section class="identity">
@@ -66,7 +68,7 @@
 <label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空直连"></label>
 <button id="applyProxy" type="button">应用代理并重新加载</button></details>
 </form>
-<small>Windows · v0.4.5</small>
+<small>Windows · v0.4.6</small>
 </main>
 <main id="app" hidden>
 <aside>
@@ -96,14 +98,28 @@
 <h2>开始一段对话</h2><p>选择左侧会话，或发起新的单聊和群聊</p><button class="primary" id="start">新建会话</button></section>
 <section id="thread" hidden>
 <header><div id="roomAvatar"></div><div class="grow"><strong id="roomName"></strong><small id="members"></small></div>
+<button id="threadSearchBtn" class="icon" title="搜索聊天记录 (Ctrl+F)" aria-label="搜索聊天记录"><svg><use href="#searchIcon"/></svg></button>
 <button id="audio" class="icon" title="语音通话" aria-label="语音通话"><svg><use href="#audioIcon"/></svg></button>
 <button id="video" class="icon" title="视频通话" aria-label="视频通话"><svg><use href="#videoIcon"/></svg></button></header>
-<div class="timeline">
+<div class="timeline" id="timeline">
+<div id="threadSearchBar" class="threadSearchBar" hidden>
+  <svg aria-hidden="true"><use href="#searchIcon"/></svg>
+  <input id="threadSearchInput" type="search" placeholder="搜索本会话本地记录" aria-label="搜索本会话本地记录">
+  <small id="threadSearchCount"></small>
+  <button id="threadSearchPrev" type="button" class="chipBtn" title="上一条" hidden>↑</button>
+  <button id="threadSearchNext" type="button" class="chipBtn" title="下一条" hidden>↓</button>
+  <button id="threadSearchMore" type="button" class="chipBtn" hidden>拉取更早</button>
+  <button id="threadSearchClose" type="button" class="chipBtn" title="关闭">✕</button>
+</div>
 <div id="history" tabindex="0" aria-label="聊天记录"><button id="older">加载更早的消息</button><div id="messages"></div></div>
 <button id="latest" hidden title="回到最新消息" aria-label="回到最新消息" class="icon"><svg><use href="#arrowIcon"/></svg></button>
 </div>
 <footer>
 <small id="transfer" role="status"></small>
+<div id="replyBar" class="replyBar" hidden>
+  <div class="replyBarBody"><strong id="replyBarName"></strong><span id="replyBarText"></span></div>
+  <button id="replyCancel" type="button" class="chipBtn" title="取消引用" aria-label="取消引用">✕</button>
+</div>
 <div class="composer">
 <button id="attach" class="icon" title="发送文件（最大 20 MB）" aria-label="发送文件"><svg><use href="#clipIcon"/></svg></button>
 <button id="photo" class="icon" title="发送图片" aria-label="发送图片"><svg><use href="#imageIcon"/></svg></button>
@@ -171,7 +187,7 @@
 <div class="infoGroup">
   <label class="wxToggleRow"><span>新消息通知</span><input type="checkbox" id="alerts"></label>
   <div class="infoRow"><span>服务器</span><span id="address"></span></div>
-  <div class="infoRow"><span>版本</span><span class="wxRight"><span class="mono">v0.4.5</span><button id="checkUpdate" type="button" class="chipBtn">检查更新</button></span></div>
+  <div class="infoRow"><span>版本</span><span class="wxRight"><span class="mono">v0.4.6</span><button id="checkUpdate" type="button" class="chipBtn">检查更新</button></span></div>
 </div>
 <details id="avTest"><summary>音视频检测</summary>
 <label>麦克风<select id="micSelect"></select></label>
@@ -207,6 +223,9 @@
     <button id="cardAudio" type="button" class="icon" title="语音通话" aria-label="语音通话"><svg><use href="#audioIcon"/></svg></button>
     <button id="cardVideo" type="button" class="icon" title="视频通话" aria-label="视频通话"><svg><use href="#videoIcon"/></svg></button>
   </div>
+</dialog>
+<dialog id="readDetailDialog"><header><h2 class="grow">消息已读详情</h2><button data-close>关闭</button></header>
+<div id="readDetailBody"></div>
 </dialog>
 <dialog id="viewer"><button data-close>关闭图片</button><img id="image" alt="图片预览"></dialog>
 <dialog id="call"><iframe title="通话窗口" allow="camera; microphone; autoplay"></iframe></dialog>

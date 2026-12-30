@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.4.5';
-const APP_BUILD = 14;
+const APP_VERSION = '0.4.6';
+const APP_BUILD = 15;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -13,6 +13,169 @@ let pendingUpdate = null, avStream = null, avAudioCtx = null, avMeterTimer = nul
 let authMode = 'login', editingField = null, uploadingAvatar = false;
 let codeCooldown = 0, codeTimer = null;
 let captcha = null, captchaVerified = false, captchaX = 0, draggingCaptcha = false;
+let readCursors = new Map(), replyTarget = null, highlightTimer = null;
+let threadSearchHits = [], threadSearchIdx = 0, warmingCache = false;
+
+/* ---------- 本地 IndexedDB 消息全文索引 ---------- */
+const LocalStore = (() => {
+  const DB_NAME = 'wenhe_chat_local_v1';
+  const STORE = 'messages';
+  const MAX_PER_CONV = 2000;
+  let db = null;
+  let accountKey = '';
+  const byConv = new Map();
+
+  function openDb() {
+    if (db) return Promise.resolve(db);
+    if (!window.indexedDB) return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains(STORE)) {
+            const os = d.createObjectStore(STORE, { keyPath: ['accountKey', 'conversationId', 'id'] });
+            os.createIndex('byAccount', 'accountKey', { unique: false });
+          }
+        };
+        req.onsuccess = () => { db = req.result; resolve(db); };
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  }
+
+  async function init(key) {
+    accountKey = key || '';
+    byConv.clear();
+    if (!accountKey) return;
+    const d = await openDb();
+    if (!d) return;
+    await new Promise(resolve => {
+      try {
+        const tx = d.transaction(STORE, 'readonly');
+        const idx = tx.objectStore(STORE).index('byAccount');
+        const req = idx.getAll(IDBKeyRange.only(accountKey));
+        req.onsuccess = () => {
+          for (const rec of (req.result || [])) {
+            if (!byConv.has(rec.conversationId)) byConv.set(rec.conversationId, new Map());
+            byConv.get(rec.conversationId).set(rec.id, rec);
+          }
+          resolve();
+        };
+        req.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+
+  function upsert(convId, list) {
+    if (!accountKey || !convId || !list?.length) return;
+    if (!byConv.has(convId)) byConv.set(convId, new Map());
+    const map = byConv.get(convId);
+    const toWrite = [];
+    for (const m of list) {
+      if (!m || !m.id || m.id <= 0) continue;
+      const rec = { ...m, accountKey, conversationId: convId };
+      map.set(m.id, rec);
+      toWrite.push(rec);
+    }
+    if (map.size > MAX_PER_CONV) {
+      const ids = [...map.keys()].sort((a, b) => a - b);
+      for (let i = 0; i < map.size - MAX_PER_CONV; i++) map.delete(ids[i]);
+    }
+    if (db && toWrite.length) {
+      try {
+        const tx = db.transaction(STORE, 'readwrite');
+        const os = tx.objectStore(STORE);
+        for (const rec of toWrite) os.put(rec);
+      } catch {}
+    }
+  }
+
+  function markRecalled(convId, msgId, recalledAt) {
+    const map = byConv.get(convId);
+    if (!map) return;
+    const toWrite = [];
+    const existing = map.get(msgId);
+    if (existing) {
+      const updated = { ...existing, content: '', imageUrl: null, recalled: true, recalledAt: recalledAt || new Date().toISOString() };
+      map.set(msgId, updated);
+      toWrite.push(updated);
+    }
+    for (const [id, m] of map) {
+      if (m.replyTo && m.replyTo.id === msgId && !m.replyTo.recalled) {
+        const updated = { ...m, replyTo: { ...m.replyTo, content: '', recalled: true } };
+        map.set(id, updated);
+        toWrite.push(updated);
+      }
+    }
+    if (db && toWrite.length) {
+      try {
+        const tx = db.transaction(STORE, 'readwrite');
+        const os = tx.objectStore(STORE);
+        for (const rec of toWrite) os.put(rec);
+      } catch {}
+    }
+  }
+
+  function hasConv(convId) { return (byConv.get(convId)?.size || 0) > 0; }
+
+  function buildSnippet(text, token, maxLen = 68) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= maxLen) return clean;
+    const idx = clean.toLowerCase().indexOf(token.toLowerCase());
+    if (idx < 0 || idx < maxLen / 2) return clean.slice(0, maxLen) + '…';
+    const start = Math.max(0, idx - 18);
+    const end = Math.min(clean.length, start + maxLen);
+    return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '');
+  }
+
+  function search(rawQuery, convId = null, limit = 50) {
+    const tokens = String(rawQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return [];
+    const hits = [];
+    const ids = convId != null ? [convId] : [...byConv.keys()];
+    for (const cid of ids) {
+      const map = byConv.get(cid);
+      if (!map) continue;
+      for (const m of map.values()) {
+        if (!m.id || m.id <= 0 || m.recalled) continue;
+        const text = m.kind === 'image' ? '[图片] ' + (m.content || '')
+          : (m.kind === 'file' ? '[文件] ' + (m.content || '') : (m.content || ''));
+        const hay = (text + ' ' + (m.senderName || '')).toLowerCase();
+        if (!tokens.every(t => hay.includes(t))) continue;
+        hits.push({ conversationId: cid, message: m, snippet: buildSnippet(text, tokens[0]), tokens });
+      }
+    }
+    hits.sort((a, b) => {
+      const ta = new Date(a.message.createdAt || 0).getTime();
+      const tb = new Date(b.message.createdAt || 0).getTime();
+      return tb !== ta ? tb - ta : b.message.id - a.message.id;
+    });
+    return hits.slice(0, limit);
+  }
+
+  async function clearAccount() {
+    const key = accountKey;
+    byConv.clear();
+    accountKey = '';
+    if (!key || !db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction(STORE, 'readwrite');
+        const os = tx.objectStore(STORE);
+        const req = os.index('byAccount').openCursor(IDBKeyRange.only(key));
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (cur) { cur.delete(); cur.continue(); }
+          else resolve();
+        };
+        req.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+
+  return { init, upsert, markRecalled, hasConv, search, clearAccount };
+})();
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -360,7 +523,9 @@ async function enterSession(result, account) {
   $('welcome').hidden = true;
   $('app').hidden = false;
   switchSideTab('rooms');
+  await LocalStore.init(server + '|' + user.pid);
   await refresh();
+  warmLocalCache().catch(() => {});
   chat('profile').then(p => {
     if (!user || p.pid !== user.pid) return;
     user = { ...user, ...p, nickname: p.name };
@@ -428,7 +593,16 @@ function logout(invalidate = true) {
   clearTimeout(queryTimer);
   ws?.close();
   closeCall();
+  LocalStore.clearAccount().catch(() => {});
   token = user = current = ws = null;
+  replyTarget = null;
+  readCursors.clear();
+  threadSearchHits = [];
+  threadSearchIdx = 0;
+  $('replyBar').hidden = true;
+  $('threadSearchBar').hidden = true;
+  $('timeline').classList.remove('searching');
+  $('threadSearchInput').value = '';
   rooms = [];
   directory = [];
   profileTarget = null;
@@ -480,11 +654,38 @@ async function connect() {
       }
       if (f.type === 'message') {
         const msg = f.message;
+        LocalStore.upsert(msg.conversationId, [msg]);
         const active = current?.id === msg.conversationId;
         if (msg.senderPid !== user.pid && (!active || !document.hasFocus()))
           notify(msg.senderName + ' 发来一条消息');
         if (active) append(msg);
         await refresh();
+      }
+      if (f.type === 'recall') {
+        LocalStore.markRecalled(f.conversationId, f.messageId, f.recalledAt);
+        if (current?.id === f.conversationId) {
+          applyRecallInThread(f.messageId, f.recalledAt);
+        }
+        await refresh();
+      }
+      if (f.type === 'read') {
+        if (current?.id === f.conversationId && f.readerPid) {
+          const prev = readCursors.get(f.readerPid) || 0;
+          if (f.lastReadMessageId > prev) {
+            readCursors.set(f.readerPid, f.lastReadMessageId);
+            refreshReceiptsInDom();
+          }
+        }
+        for (const r of rooms) {
+          if (r.id === f.conversationId && r.members) {
+            for (const m of r.members) {
+              if (m.pid === f.readerPid && f.lastReadMessageId > (m.lastReadMessageId || 0)) {
+                m.lastReadMessageId = f.lastReadMessageId;
+              }
+            }
+          }
+        }
+        if (f.readerPid === user?.pid) await refresh();
       }
       if (f.type === 'call') {
         if (f.action === 'invite') {
@@ -509,8 +710,39 @@ async function refresh() {
   preloadAvatars(data.flatMap(r => [r.avatarUrl, ...(r.members || []).map(m => m.avatarUrl)]));
   if (JSON.stringify(rooms) !== JSON.stringify(data) || !$('rooms').childElementCount) {
     rooms = data;
+    if (current) {
+      const fresh = rooms.find(r => r.id === current.id);
+      if (fresh) {
+        current = fresh;
+        for (const m of (fresh.members || [])) {
+          if ((m.lastReadMessageId || 0) > (readCursors.get(m.pid) || 0)) {
+            readCursors.set(m.pid, m.lastReadMessageId);
+          }
+        }
+        refreshReceiptsInDom();
+      }
+    }
     renderRooms();
   }
+}
+async function warmLocalCache() {
+  if (warmingCache || !user || !rooms.length) return;
+  warmingCache = true;
+  const gen = generation;
+  try {
+    let fetched = 0;
+    for (const r of [...rooms]) {
+      if (gen !== generation || fetched >= 12) break;
+      if (LocalStore.hasConv(r.id)) continue;
+      try {
+        const page = await chat('messages?conversationId=' + r.id + '&size=50');
+        if (gen !== generation) break;
+        LocalStore.upsert(r.id, page.messages || []);
+        fetched++;
+      } catch {}
+    }
+    if (gen === generation && $('search').value.trim()) renderRooms();
+  } finally { warmingCache = false; }
 }
 function switchSideTab(tab) {
   sideTab = tab;
@@ -574,6 +806,27 @@ function renderDirectory() {
   if (!list.length) frag.append(node('p', q ? '没有匹配的联系人' : '暂无联系人', 'hint'));
   $('directory').replaceChildren(frag);
 }
+function buildHighlightedNode(text, tokens) {
+  const frag = document.createDocumentFragment();
+  if (!tokens?.length) { frag.append(document.createTextNode(text)); return frag; }
+  const lower = text.toLowerCase();
+  let pos = 0;
+  while (pos < text.length) {
+    let bestIdx = -1, bestLen = 0;
+    for (const tok of tokens) {
+      const i = lower.indexOf(tok, pos);
+      if (i >= 0 && (bestIdx < 0 || i < bestIdx)) { bestIdx = i; bestLen = tok.length; }
+    }
+    if (bestIdx < 0 || bestLen <= 0) {
+      frag.append(document.createTextNode(text.slice(pos)));
+      break;
+    }
+    if (bestIdx > pos) frag.append(document.createTextNode(text.slice(pos, bestIdx)));
+    frag.append(node('mark', text.slice(bestIdx, bestIdx + bestLen), 'hitMark'));
+    pos = bestIdx + bestLen;
+  }
+  return frag;
+}
 function renderRooms() {
   const q = $('search').value.trim().toLowerCase();
   const visible = [];
@@ -621,24 +874,59 @@ function renderRooms() {
   }
   for (const [id] of roomNodes) { if (!alive.has(id)) roomNodes.delete(id); }
   const container = $('rooms');
-  if (!visible.length) {
-    container.replaceChildren(node('p', q ? '没有匹配的会话':'还没有会话','hint'));
+  const hits = q ? LocalStore.search(q, null, 35) : [];
+  if (!visible.length && !hits.length) {
+    container.replaceChildren(node('p', q ? '没有匹配的会话或聊天记录':'还没有会话','hint'));
     return;
   }
-  // 原位复用节点，避免刷新未读数时反复销毁/重建头像 img。
-  for (let i = 0; i < visible.length; i++) {
-    if (container.children[i] !== visible[i]) container.insertBefore(visible[i], container.children[i] || null);
+  if (!q) {
+    // 非搜索状态原位复用节点，避免刷新未读数时反复销毁/重建头像 img。
+    for (let i = 0; i < visible.length; i++) {
+      if (container.children[i] !== visible[i]) container.insertBefore(visible[i], container.children[i] || null);
+    }
+    while (container.children.length > visible.length) container.lastElementChild.remove();
+    return;
   }
-  while (container.children.length > visible.length) container.lastElementChild.remove();
+  const frag = document.createDocumentFragment();
+  if (visible.length) {
+    if (hits.length) frag.append(node('div', '会话', 'searchSection'));
+    for (const row of visible) frag.append(row);
+  }
+  if (hits.length) {
+    frag.append(node('div', '本地聊天记录（' + hits.length + '）', 'searchSection'));
+    const byId = new Map(rooms.map(r => [r.id, r]));
+    for (const hit of hits) {
+      const r = byId.get(hit.conversationId);
+      const title = r?.displayName || hit.message.senderName || '会话';
+      const row = node('button', null, 'room');
+      const info = node('div', null, 'grow');
+      const sn = node('small', '');
+      const prefix = r?.type === 'group' && hit.message.senderName ? hit.message.senderName + ': ' : '';
+      sn.append(buildHighlightedNode(prefix + hit.snippet, hit.tokens));
+      info.append(node('strong', title), sn);
+      const tail = node('div', null, 'tail');
+      tail.append(node('time', time(hit.message.createdAt, true)));
+      row.append(avatar(title, r?.avatarUrl || hit.message.senderAvatar, r?.type === 'group'), info, tail);
+      row.onclick = handle(() => r ? openRoom(r, hit.message.id) : null);
+      frag.append(row);
+    }
+  }
+  container.replaceChildren(frag);
 }
 $('search').oninput = () => sideTab === 'rooms' ? renderRooms() : renderDirectory();
 click('tabRooms', () => switchSideTab('rooms'));
 click('tabContacts', () => switchSideTab('contacts'));
-async function openRoom(room) {
+async function openRoom(room, highlightMessageId = null) {
   if (current) drafts.set(current.id,$('text').value);
   current = room;
   reading = 0;
   hasMore = false;
+  setReplyTarget(null);
+  closeThreadSearch();
+  readCursors.clear();
+  for (const m of (room.members || [])) {
+    if (m.lastReadMessageId > 0) readCursors.set(m.pid, m.lastReadMessageId);
+  }
   $('text').value = drafts.get(room.id) || '';
   $('roomName').textContent = room.displayName || '未命名会话';
   $('roomAvatar').replaceChildren(avatar(room.displayName,room.avatarUrl,room.type === 'group'));
@@ -657,7 +945,7 @@ async function openRoom(room) {
   entries.clear();
   renderRooms();
   $('text').focus({preventScroll:true});
-  await historyPage();
+  await historyPage(false, highlightMessageId);
 }
 function bottom() {
   const h = $('history');
@@ -684,7 +972,7 @@ $('history').onscroll = () => {
 window.addEventListener('focus',markRead);
 click('latest',jump);
 click('older',()=>historyPage(true));
-async function historyPage(older = false) {
+async function historyPage(older = false, highlightMessageId = null) {
   const id = current.id;
   const seq = ++loadId;
   $('older').disabled = true;
@@ -692,6 +980,12 @@ async function historyPage(older = false) {
     const before = older && entries.size ? '&beforeId=' + Math.min(...entries.keys()) : '';
     const page = await chat('messages?conversationId=' + id + before);
     if (seq !== loadId || current?.id !== id) return;
+    LocalStore.upsert(id, page.messages || []);
+    if (page.readCursors) {
+      for (const [pid, mid] of Object.entries(page.readCursors)) {
+        if (mid > (readCursors.get(pid) || 0)) readCursors.set(pid, mid);
+      }
+    }
     const history = $('history');
     const height = history.scrollHeight;
     const y = history.scrollTop;
@@ -703,20 +997,201 @@ async function historyPage(older = false) {
     for (const msg of page.messages) entries.set(msg.id,msg);
     if (older || !overlap || !page.hasMore) hasMore = page.hasMore;
     $('older').hidden = !hasMore;
-    $('messages').replaceChildren();
-    for (const msg of Array.from(entries.values()).sort((a,b)=>a.id-b.id)) renderMessage(msg);
-    if (older) history.scrollTop = y + history.scrollHeight-height;
+    $('threadSearchMore').hidden = !hasMore;
+    rebuildMessagesDom();
+    if (highlightMessageId) await jumpToMessage(highlightMessageId);
+    else if (older) history.scrollTop = y + history.scrollHeight-height;
     else jump();
+    if (!$('threadSearchBar').hidden) runThreadSearch(false);
   } finally { if(seq === loadId) $('older').disabled = false; }
+}
+function rebuildMessagesDom() {
+  $('messages').replaceChildren();
+  for (const msg of Array.from(entries.values()).sort((a,b)=>a.id-b.id)) renderMessage(msg);
 }
 function append(msg) {
   if (current?.id !== msg.conversationId || entries.has(msg.id)) return;
+  LocalStore.upsert(msg.conversationId, [msg]);
   const follow = bottom() || msg.senderPid === user.pid;
   entries.set(msg.id,msg);
   renderMessage(msg);
   if (follow) jump();
   else $('latest').hidden = false;
+  if (!$('threadSearchBar').hidden) runThreadSearch(false);
 }
+function canRecallNow(m) {
+  if (!m || m.recalled || !m.id || m.id <= 0 || m.senderPid !== user?.pid) return false;
+  const created = new Date(m.createdAt).getTime();
+  return Number.isNaN(created) || (Date.now() - created) <= 120000;
+}
+function setReplyTarget(m) {
+  replyTarget = m || null;
+  if (!replyTarget) {
+    $('replyBar').hidden = true;
+    return;
+  }
+  const text = replyTarget.kind === 'image' ? '[图片]'
+    : (replyTarget.kind === 'file' ? '[文件] ' + replyTarget.content : replyTarget.content);
+  $('replyBarName').textContent = '回复 ' + (replyTarget.senderName || '对方');
+  $('replyBarText').textContent = text;
+  $('replyBar').hidden = false;
+  $('text').focus();
+}
+click('replyCancel', () => setReplyTarget(null));
+function applyRecallInThread(msgId, recalledAt) {
+  if (replyTarget?.id === msgId) setReplyTarget(null);
+  let changed = false;
+  const existing = entries.get(msgId);
+  if (existing) {
+    entries.set(msgId, { ...existing, content: '', imageUrl: null, recalled: true, recalledAt: recalledAt || new Date().toISOString() });
+    changed = true;
+  }
+  for (const [id, m] of entries) {
+    if (m.replyTo && m.replyTo.id === msgId && !m.replyTo.recalled) {
+      entries.set(id, { ...m, replyTo: { ...m.replyTo, content: '', recalled: true } });
+      changed = true;
+    }
+  }
+  if (changed) rebuildMessagesDom();
+  if (!$('threadSearchBar').hidden) runThreadSearch(false);
+}
+async function recallMessage(m) {
+  const updated = await chat('messages/' + m.id + '/recall', {});
+  LocalStore.markRecalled(m.conversationId, m.id, updated.recalledAt);
+  applyRecallInThread(m.id, updated.recalledAt);
+  await refresh();
+  toast('已撤回消息');
+}
+function receiptInfo(m) {
+  if (!current || m.senderPid !== user?.pid || m.recalled || !m.id || m.id <= 0) return null;
+  const others = (current.members || []).filter(mem => mem.pid !== user.pid);
+  if (!others.length) return { text: '已发送', read: false, group: false };
+  let readCount = 0;
+  for (const mem of others) {
+    const cur = Math.max(readCursors.get(mem.pid) || 0, mem.lastReadMessageId || 0);
+    if (cur >= m.id) readCount++;
+  }
+  if (current.type === 'single') {
+    return readCount > 0 ? { text: '已读', read: true, group: false } : { text: '未读', read: false, group: false };
+  }
+  if (readCount <= 0) return { text: '未读', read: false, group: true };
+  if (readCount >= others.length) return { text: '全部已读', read: true, group: true };
+  return { text: readCount + ' 人已读', read: true, group: true };
+}
+function refreshReceiptsInDom() {
+  if (!current) return;
+  for (const el of $('messages').querySelectorAll('.sent[data-msg-id]')) {
+    const mid = Number(el.dataset.msgId);
+    const m = entries.get(mid);
+    const info = m ? receiptInfo(m) : null;
+    if (!info) continue;
+    el.textContent = (info.read ? '✓✓ ' : '✓ ') + info.text;
+    el.classList.toggle('read', info.read);
+  }
+}
+function openReadDetailDialog(m) {
+  if (!current) return;
+  const others = (current.members || []).filter(mem => mem.pid !== user.pid);
+  const readList = [], unreadList = [];
+  for (const mem of others) {
+    const cur = Math.max(readCursors.get(mem.pid) || 0, mem.lastReadMessageId || 0);
+    (cur >= m.id ? readList : unreadList).push(mem);
+  }
+  const body = $('readDetailBody');
+  const frag = document.createDocumentFragment();
+  frag.append(node('div', '已读（' + readList.length + '）', 'readGroupTitle done'));
+  if (!readList.length) frag.append(node('small', '暂无人已读'));
+  else for (const mem of readList) {
+    const row = node('div', null, 'readMemberRow');
+    row.append(avatar(mem.name, mem.avatarUrl), node('span', mem.name || '未命名成员'));
+    frag.append(row);
+  }
+  frag.append(node('div', '未读（' + unreadList.length + '）', 'readGroupTitle'));
+  if (!unreadList.length) frag.append(node('small', '全部成员均已读'));
+  else for (const mem of unreadList) {
+    const row = node('div', null, 'readMemberRow');
+    row.append(avatar(mem.name, mem.avatarUrl), node('span', mem.name || '未命名成员'));
+    frag.append(row);
+  }
+  body.replaceChildren(frag);
+  if (!$('readDetailDialog').open) $('readDetailDialog').showModal();
+}
+async function jumpToMessage(targetId) {
+  let guard = 0;
+  while (current && !entries.has(targetId) && hasMore && guard < 6) {
+    guard++;
+    await historyPage(true);
+  }
+  const el = $('messages').querySelector('[data-id="' + targetId + '"]');
+  if (!el) { toast('原消息较早，可点击加载更早的消息查看'); return; }
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  clearTimeout(highlightTimer);
+  for (const prev of $('messages').querySelectorAll('.entry.flash')) prev.classList.remove('flash');
+  el.classList.add('flash');
+  highlightTimer = setTimeout(() => el.classList.remove('flash'), 2200);
+}
+function openThreadSearch() {
+  if (!current) return;
+  $('threadSearchBar').hidden = false;
+  $('timeline').classList.add('searching');
+  $('threadSearchMore').hidden = !hasMore;
+  $('threadSearchInput').focus();
+  $('threadSearchInput').select();
+}
+function closeThreadSearch() {
+  $('threadSearchBar').hidden = true;
+  $('timeline').classList.remove('searching');
+  $('threadSearchInput').value = '';
+  $('threadSearchCount').textContent = '';
+  $('threadSearchPrev').hidden = $('threadSearchNext').hidden = true;
+  threadSearchHits = [];
+  threadSearchIdx = 0;
+}
+function runThreadSearch(autoJump = true) {
+  if (!current) return;
+  const q = $('threadSearchInput').value.trim();
+  if (!q) {
+    threadSearchHits = [];
+    threadSearchIdx = 0;
+    $('threadSearchCount').textContent = '';
+    $('threadSearchPrev').hidden = $('threadSearchNext').hidden = true;
+    return;
+  }
+  threadSearchHits = LocalStore.search(q, current.id, 100);
+  threadSearchIdx = 0;
+  $('threadSearchCount').textContent = threadSearchHits.length ? ('1/' + threadSearchHits.length) : '0 条';
+  $('threadSearchPrev').hidden = $('threadSearchNext').hidden = threadSearchHits.length <= 1;
+  if (autoJump && threadSearchHits.length) jumpToMessage(threadSearchHits[0].message.id);
+}
+click('threadSearchBtn', () => $('threadSearchBar').hidden ? openThreadSearch() : closeThreadSearch());
+click('threadSearchClose', closeThreadSearch);
+click('threadSearchMore', () => historyPage(true));
+click('threadSearchPrev', () => {
+  if (threadSearchHits.length <= 1) return;
+  threadSearchIdx = (threadSearchIdx + 1) % threadSearchHits.length;
+  $('threadSearchCount').textContent = (threadSearchIdx + 1) + '/' + threadSearchHits.length;
+  jumpToMessage(threadSearchHits[threadSearchIdx].message.id);
+});
+click('threadSearchNext', () => {
+  if (threadSearchHits.length <= 1) return;
+  threadSearchIdx = (threadSearchIdx - 1 + threadSearchHits.length) % threadSearchHits.length;
+  $('threadSearchCount').textContent = (threadSearchIdx + 1) + '/' + threadSearchHits.length;
+  jumpToMessage(threadSearchHits[threadSearchIdx].message.id);
+});
+$('threadSearchInput').oninput = () => runThreadSearch(true);
+$('threadSearchInput').onkeydown = e => {
+  if (e.key === 'Escape') closeThreadSearch();
+  if (e.key === 'Enter' && threadSearchHits.length) {
+    e.preventDefault();
+    $('threadSearchPrev').click();
+  }
+};
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && current && !$('thread').hidden) {
+    e.preventDefault();
+    openThreadSearch();
+  }
+});
 function renderMessage(m) {
   const list = $('messages');
   const last = list.lastElementChild;
@@ -726,9 +1201,18 @@ function renderMessage(m) {
   const minutes = Math.floor((date - before) / 60000);
   const divider = !prev || date.toDateString() !== before.toDateString() || minutes >= 5;
   if (divider && m.createdAt) list.append(node('div',time(m.createdAt),'divider'));
-  const follow = !divider && prev.senderPid === m.senderPid && minutes <= 3;
-  if (follow) last.classList.add('continues');
+
   const mine = m.senderPid === user.pid;
+  if (m.recalled) {
+    const recRow = node('div', null, 'recalledRow');
+    recRow.dataset.id = m.id;
+    recRow.append(node('span', mine ? '你撤回了一条消息' : (m.senderName || '对方') + ' 撤回了一条消息'));
+    list.append(recRow);
+    return;
+  }
+
+  const follow = !divider && prev && !prev.recalled && prev.senderPid === m.senderPid && minutes <= 3;
+  if (follow && last?.classList.contains('entry')) last.classList.add('continues');
   const row = node('div',null,mine ? 'entry mine':'entry');
   row.dataset.id = m.id;
   row.title = (mine ? '我' : m.senderName) + ' · ' + time(m.createdAt);
@@ -745,6 +1229,9 @@ function renderMessage(m) {
     }
     if (!follow) cluster.append(node('div',m.senderName,'meta'));
   }
+
+  const bubbleRow = node('div', null, 'bubbleRow');
+  let mainBubble;
   if (m.kind === 'file') {
     const btn = node('button',null,'bubble fileBubble');
     const label = node('span',m.content);
@@ -761,7 +1248,7 @@ function renderMessage(m) {
         setTimeout(()=>URL.revokeObjectURL(link.href),60000);
       } finally { btn.disabled=false; }
     });
-    cluster.append(btn);
+    mainBubble = btn;
   } else if (m.kind === 'image' && /^https:\/\//.test(m.imageUrl)) {
     const box = node('button',null,'bubble picture');
     const img = node('img');
@@ -770,9 +1257,68 @@ function renderMessage(m) {
     img.src = m.imageUrl;
     box.append(img);
     box.onclick = ()=> { $('image').src = img.src; $('viewer').showModal(); };
-    cluster.append(box);
-  } else cluster.append(node('div',m.content,'bubble'));
-  if (mine) cluster.append(node('small','已发送','meta sent'));
+    mainBubble = box;
+  } else {
+    mainBubble = node('div',m.content,'bubble');
+  }
+
+  if (m.replyTo) {
+    const qBlock = node('div', null, 'quoteBlock' + (m.replyTo.recalled ? ' recalled' : ''));
+    const qText = m.replyTo.recalled ? '原消息已撤回'
+      : (m.replyTo.kind === 'image' ? '[图片]' : (m.replyTo.kind === 'file' ? '[文件] ' + (m.replyTo.content || '') : (m.replyTo.content || '')));
+    qBlock.append(node('strong', m.replyTo.senderName || '对方'), node('span', qText));
+    qBlock.onclick = e => { e.stopPropagation(); jumpToMessage(m.replyTo.id); };
+    if (m.kind === 'text') {
+      const textWrap = node('div', m.content);
+      mainBubble.textContent = '';
+      mainBubble.append(qBlock, textWrap);
+    } else {
+      const wrap = node('div', null, 'bubble');
+      wrap.append(qBlock, mainBubble);
+      mainBubble = wrap;
+    }
+  }
+
+  const actions = node('div', null, 'msgActions');
+  const replyBtn = node('button', null, 'msgActBtn');
+  replyBtn.type = 'button';
+  replyBtn.title = '引用回复';
+  replyBtn.append(icon('reply'), node('span', '回复'));
+  replyBtn.onclick = () => setReplyTarget(m);
+  actions.append(replyBtn);
+
+  if (m.kind === 'text' && m.content) {
+    const copyBtn = node('button', null, 'msgActBtn');
+    copyBtn.type = 'button';
+    copyBtn.title = '复制内容';
+    copyBtn.append(icon('copy'));
+    copyBtn.onclick = () => copyText(m.content, '已复制');
+    actions.append(copyBtn);
+  }
+  if (canRecallNow(m)) {
+    const undoBtn = node('button', null, 'msgActBtn dangerAct');
+    undoBtn.type = 'button';
+    undoBtn.title = '撤回消息（2 分钟内）';
+    undoBtn.append(icon('undo'), node('span', '撤回'));
+    undoBtn.onclick = handle(() => recallMessage(m));
+    actions.append(undoBtn);
+  }
+
+  bubbleRow.append(mainBubble, actions);
+  cluster.append(bubbleRow);
+
+  if (mine) {
+    const info = receiptInfo(m);
+    const st = node('small', info ? ((info.read ? '✓✓ ' : '✓ ') + info.text) : '已发送', 'meta sent');
+    st.dataset.msgId = String(m.id);
+    if (info?.read) st.classList.add('read');
+    if (info?.group) {
+      st.classList.add('clickable');
+      st.title = '点击查看群聊已读详情';
+      st.onclick = () => openReadDetailDialog(m);
+    }
+    cluster.append(st);
+  }
   row.append(cluster);
   list.append(row);
 }
@@ -792,11 +1338,15 @@ click('send', async ()=>{
   if (!current || !content) return;
   const id = current.id;
   const original = $('text').value;
+  const replyId = replyTarget?.id || null;
   sending = $('send').disabled = true;
   try {
-    const msg = await chat('messages',{conversationId:id,kind:'text',content,clientMsgId:crypto.randomUUID()});
+    const payload = { conversationId:id, kind:'text', content, clientMsgId:crypto.randomUUID() };
+    if (replyId) payload.replyToId = replyId;
+    const msg = await chat('messages', payload);
     if (current?.id === id && $('text').value === original) {
       $('text').value = '';
+      setReplyTarget(null);
       updateComposer();
     }
     if (drafts.get(id) === original) drafts.delete(id);
@@ -830,7 +1380,9 @@ $('file').onchange = handle(async ()=>{
     if (ready.size > 5 * 1024 * 1024) throw Error('图片不能超过 5 MB');
   }
   const body = new FormData();
+  const replyId = replyTarget?.id || null;
   const meta = {conversationId:current.id,clientMsgId:crypto.randomUUID()};
+  if (replyId) meta.replyToId = replyId;
   body.append('file',ready);
   $('attach').disabled = $('photo').disabled = true;
   $('transfer').textContent = '正在上传…';
@@ -842,6 +1394,7 @@ $('file').onchange = handle(async ()=>{
       for (const [k,v] of Object.entries(meta)) body.append(k,v);
       append(await chat('files',body));
     }
+    setReplyTarget(null);
     await refresh();
   } finally {
     $('transfer').textContent = '';

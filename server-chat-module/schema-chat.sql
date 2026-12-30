@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS chat_message (
   kind VARCHAR(12) NOT NULL DEFAULT 'text',
   content VARCHAR(2000) NOT NULL DEFAULT '',
   image_url VARCHAR(512) NULL,
+  reply_to_id BIGINT NULL,
+  recalled_at DATETIME NULL,
   client_msg_id VARCHAR(64) NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -74,3 +76,7 @@ CREATE TABLE IF NOT EXISTS chat_push_device (
 ALTER TABLE game_user ADD COLUMN bio VARCHAR(160) NULL;
 ALTER TABLE game_user ADD COLUMN gender VARCHAR(16) NULL;
 ALTER TABLE game_user ADD COLUMN region VARCHAR(64) NULL;
+
+-- v0.4.6 chat_message 新增引用回复与撤回时间戳列（已存在则跳过）
+ALTER TABLE chat_message ADD COLUMN reply_to_id BIGINT NULL;
+ALTER TABLE chat_message ADD COLUMN recalled_at DATETIME NULL;

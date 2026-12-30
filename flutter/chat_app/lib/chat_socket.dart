@@ -27,6 +27,10 @@ class ChatSocket {
 
   final StreamController<ChatMessage> _messages =
       StreamController<ChatMessage>.broadcast();
+  final StreamController<RecallEvent> _recalls =
+      StreamController<RecallEvent>.broadcast();
+  final StreamController<ReadReceiptEvent> _readReceipts =
+      StreamController<ReadReceiptEvent>.broadcast();
   final StreamController<String> _status = StreamController<String>.broadcast();
   final StreamController<int> _openConversations =
       StreamController<int>.broadcast();
@@ -326,6 +330,8 @@ class ChatSocket {
   }
 
   Stream<ChatMessage> get messages => _messages.stream;
+  Stream<RecallEvent> get recalls => _recalls.stream;
+  Stream<ReadReceiptEvent> get readReceipts => _readReceipts.stream;
   Stream<String> get status => _status.stream;
   Stream<int> get openConversations => _openConversations.stream;
   Stream<UpdateInfo> get updates => _updates.stream;
@@ -474,6 +480,18 @@ class ChatSocket {
       }
       return;
     }
+    if (type == 'recall') {
+      if (!_recalls.isClosed) {
+        _recalls.add(RecallEvent.fromJson(frame));
+      }
+      return;
+    }
+    if (type == 'read') {
+      if (!_readReceipts.isClosed) {
+        _readReceipts.add(ReadReceiptEvent.fromJson(frame));
+      }
+      return;
+    }
     if (type == 'message') {
       if (Platform.isAndroid) {
         unawaited(device.invokeMethod('wsAlive').catchError((_) {}));
@@ -522,6 +540,8 @@ class ChatSocket {
     _subscription?.cancel();
     _channel?.sink.close();
     _messages.close();
+    _recalls.close();
+    _readReceipts.close();
     _status.close();
     _openConversations.close();
     _updates.close();

@@ -2,12 +2,15 @@ package cn.wenheblue.blog;
 
 import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
+import cn.wenheblue.blog.chat.domain.ChatMessage;
+import cn.wenheblue.blog.chat.domain.ChatMessageMapper;
 import cn.wenheblue.blog.chat.dto.ChatViews;
 import cn.wenheblue.blog.common.BizException;
 import cn.wenheblue.blog.config.BlogProperties;
 import cn.wenheblue.blog.domain.GameUser;
 import cn.wenheblue.blog.domain.GameUserMapper;
 import cn.wenheblue.blog.service.SiteAuthService;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +20,7 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -29,6 +33,7 @@ import static org.assertj.core.api.Assertions.*;
 class ChatIntegrationTest {
     @Autowired ChatService chat;
     @Autowired ChatPushService push;
+    @Autowired ChatMessageMapper messageMapper;
     @Autowired BlogProperties properties;
     @Autowired GameUserMapper users;
     @Autowired SiteAuthService auth;
@@ -132,5 +137,64 @@ class ChatIntegrationTest {
 
         push.unregisterDevice(b, "voip", token);
         push.unregisterDevice(a, null, null);
+    }
+
+    @Test void recallQuoteReplyAndDetailedReadReceipts() throws Exception {
+        // 1. 引用回复与跨会话防护
+        var origin = chat.sendMessage(a, new ChatViews.SendMessageRequest(room, "text", "明天上午十点开会", null, "q-1"));
+        var reply = chat.sendMessage(b, new ChatViews.SendMessageRequest(room, "text", "收到，准时参加", null, "q-2", origin.id()));
+        assertThat(reply.replyToId()).isEqualTo(origin.id());
+        assertThat(reply.replyTo()).isNotNull();
+        assertThat(reply.replyTo().senderName()).isEqualTo("Alice");
+        assertThat(reply.replyTo().content()).isEqualTo("明天上午十点开会");
+        assertThat(reply.replyTo().recalled()).isFalse();
+
+        long otherRoom = chat.createConversation(a,
+                new ChatViews.CreateConversationRequest("single", null, List.of(other.pid()))).id();
+        assertThatThrownBy(() -> chat.sendMessage(a,
+                new ChatViews.SendMessageRequest(otherRoom, "text", "跨会话引用", null, "q-bad", origin.id())))
+                .isInstanceOf(BizException.class);
+
+        // 2. 已读回执细化：单聊成员与 MessagePage.readCursors 同步暴露游标
+        chat.markRead(b, room, reply.id());
+        var pageForA = chat.listMessages(a, room, null, 50);
+        assertThat(pageForA.readCursors().get(b.pid())).isEqualTo(reply.id());
+        var convForA = chat.listConversations(a).stream().filter(c -> c.id().equals(room)).findFirst().orElseThrow();
+        var bobMember = convForA.members().stream().filter(m -> m.pid().equals(b.pid())).findFirst().orElseThrow();
+        assertThat(bobMember.lastReadMessageId()).isEqualTo(reply.id());
+
+        // 3. 撤回消息：仅本人 2 分钟内可撤回；撤回后清空内容、引用处显示已撤回、附件被删、未读不计入
+        assertThatThrownBy(() -> chat.recallMessage(b, origin.id())).isInstanceOf(BizException.class);
+        var recalled = chat.recallMessage(a, origin.id());
+        assertThat(recalled.recalled()).isTrue();
+        assertThat(recalled.content()).isEmpty();
+        assertThat(chat.recallMessage(a, origin.id()).recalled()).isTrue(); // 幂等
+
+        var afterRecallPage = chat.listMessages(b, room, null, 50);
+        var replyReloaded = afterRecallPage.messages().stream()
+                .filter(m -> m.id().equals(reply.id())).findFirst().orElseThrow();
+        assertThat(replyReloaded.replyTo()).isNotNull();
+        assertThat(replyReloaded.replyTo().recalled()).isTrue();
+        assertThat(replyReloaded.replyTo().content()).isEmpty();
+
+        // 附件撤回后文件删除不可再下载，且不计入未读
+        var fileMsg = chat.sendFile(a, room, "f-rec",
+                new MockMultipartFile("file", "secret.txt", "text/plain", "hi".getBytes()), reply.id());
+        assertThat(fileMsg.replyToId()).isEqualTo(reply.id());
+        assertThat(chat.listConversations(b).stream().filter(c -> c.id().equals(room)).findFirst().orElseThrow().unread())
+                .isEqualTo(1);
+        chat.recallMessage(a, fileMsg.id());
+        assertThat(chat.listConversations(b).stream().filter(c -> c.id().equals(room)).findFirst().orElseThrow().unread())
+                .isZero();
+        assertThatThrownBy(() -> chat.download(b, fileMsg.id())).isInstanceOf(BizException.class);
+        assertThat(chat.listConversations(b).stream().filter(c -> c.id().equals(room)).findFirst().orElseThrow().lastMessage())
+                .contains("撤回了一条消息");
+
+        // 超过 2 分钟禁止撤回
+        var expired = chat.sendMessage(a, new ChatViews.SendMessageRequest(room, "text", "旧消息", null, "q-old"));
+        messageMapper.update(null, new LambdaUpdateWrapper<ChatMessage>()
+                .eq(ChatMessage::getId, expired.id())
+                .set(ChatMessage::getCreatedAt, LocalDateTime.now().minusMinutes(3)));
+        assertThatThrownBy(() -> chat.recallMessage(a, expired.id())).isInstanceOf(BizException.class);
     }
 }

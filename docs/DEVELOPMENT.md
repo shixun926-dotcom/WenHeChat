@@ -1,7 +1,7 @@
 # WenHeChat 项目开发文档
 
-> 适用版本：**`v0.4.1`（Android `0.4.1+10` / Windows `0.4.1.0`）**  
-> 更新日期：`2026-12-29`
+> 适用版本：**`v0.4.6`（Android `0.4.6+15` / Windows `0.4.6.0`）**  
+> 更新日期：`2026-12-30`
 
 本文档面向参与 **WenHeChat** 二次开发、维护与部署的开发者，覆盖整体架构、数据模型、接口协议、媒体链路、设计规范、多端构建、线上发版与常见故障排查。
 
@@ -9,12 +9,12 @@
 
 ## 1. 项目概述与技术栈
 
-**WenHeChat** 是一款轻巧、安全、自托管的跨端实时聊天软件，直接复用宿主站点 `wenheblue.cn` 的账号体系（手机号 / 邮箱一键登录），支持实时文字/图片/私密文件消息、1v1 WebRTC 音视频通话、微信式通讯录与好友资料卡、丰富个人资料、iOS APNs/CallKit 推送框架以及应用内版本自动更新。
+**WenHeChat** 是一款轻巧、安全、自托管的跨端实时聊天软件，直接复用宿主站点 `wenheblue.cn` 的账号体系（应用内登录 / 注册 / 找回密码），支持实时文字/图片/私密文件消息、**消息撤回**、**引用回复**、**单/群聊细化已读回执**、**本地消息全文搜索**、1v1 WebRTC 音视频通话、微信式通讯录与极简个人页、Android 原生后台持久保活、抗切换断点续传应用内更新以及 iOS APNs/CallKit 推送框架。
 
 | 层级 | 技术栈 | 说明 |
 | --- | --- | --- |
-| **Windows 桌面端** | .NET Framework 4.8 + WinForms + WebView2 | 虚拟源 `https://chat-desktop.invalid`，便携包约 `652 KiB`，支持系统托盘、代理与原生自更新 |
-| **Android / iOS 客户端** | Flutter（Dart `>=3.4.0 <4.0.0`） | 共享业务与 UI；Android 原生音频/文件/更新桥接（Kotlin），iOS APNs/CallKit/WebRTC（Swift） |
+| **Windows 桌面端** | .NET Framework 4.8 + WinForms + WebView2 | 虚拟源 `https://chat-desktop.invalid`，便携包约 `653 KiB`，内置 `IndexedDB` 全文索引、托盘通知、代理与原生自更新 |
+| **Android / iOS 客户端** | Flutter（Dart `>=3.4.0 <4.0.0`） | 共享业务、本地 JSON 全文索引与 Liquid Glass UI；Android 原生 `remoteMessaging` 长连接保活、`DownloadManager` 续传更新、音频/文件桥接（Kotlin）；iOS APNs/CallKit/WebRTC（Swift） |
 | **共享实时通话 UI** | 原生 HTML / CSS / JS + WebRTC | 位于 `assets/rtc/`，同步至 `ios/Runner/rtc/` 并由 Windows `build.ps1` 自动打包 |
 | **服务端** | Spring Boot `3.5.6`（Java 21）+ MyBatis-Plus | 复用站点 `game_user` / `site_session`，提供 REST、WebSocket、文件鉴权、APNs HTTP/2 与更新服务 |
 | **存储与基础设施** | MySQL 5.7+、Redis（可选）、Aliyun OSS、Nginx | `chat_files/` 落磁盘私有目录；图片经 Nginx `/oss-img/` 同源内联反代；`chat-updates.json` 存储更新清单 |
@@ -94,24 +94,26 @@ WenHeChat/
 │   ├── lib/
 │   │   ├── config.dart                     # 默认服务地址、版本号与 buildNumber
 │   │   ├── theme.dart                      # Apple 语义色、灰白图标色与控件主题
-│   │   ├── models.dart                     # Contact / UserProfile / Conversation / ChatMessage / UpdateInfo
+│   │   ├── models.dart                     # Contact / UserProfile / Conversation / ChatMessage / ReplyPreview / RecallEvent / ReadReceiptEvent / UpdateInfo
 │   │   ├── store.dart                      # SharedPreferences 本地持久化（含头像与资料缓存）
-│   │   ├── api.dart                        # REST 封装（支持 HTTP 代理与 multipart 上传）
-│   │   ├── chat_socket.dart                # WebSocket 保活、退避重连、通话与更新流
-│   │   ├── screens/                        # 登录、三栏主壳、聊天、通讯录/好友资料、编辑资料、设置、图片预览
-│   │   └── widgets/                        # LiquidGlass、SpringTap、GlassIconButton、AppAvatar、气泡、弹层
+│   │   ├── local_message_store.dart        # 按账号持久化本地 JSON 消息索引与多词 AND 全文搜索（v0.4.6）
+│   │   ├── api.dart                        # REST 封装（支持 HTTP 代理、魔数图片上传、引用回复与消息撤回）
+│   │   ├── chat_socket.dart                # WebSocket 保活、退避重连、撤回/已读/通话/更新事件流
+│   │   ├── screens/                        # 登录/注册、三栏主壳（全局搜索）、聊天（内搜索/引用/撤回/已读详情）、通讯录、资料、设置、图片预览
+│   │   └── widgets/                        # LiquidGlass、SpringTap、GlassIconButton、AppAvatar、气泡（引用/撤回/已读）、AppSheet 弹层
+│   ├── android/app/src/main/kotlin/.../    # MainActivity、ChatNotifyService（原生 WS 保活）、KeepaliveReceiver、UpdateDownloadService、UnreadJob、CallWindow
 │   ├── android/app/src/main/assets/rtc/    # 共享 WebRTC 页面与 call.css
 │   ├── ios/Runner/rtc/                     # 与 Android 字节级同步的 WebRTC 资源
-│   └── test/                               # chat_test.dart（网络/代理/更新）与 chat_ui_test.dart（组件交互）
+│   └── test/                               # chat_test.dart（网络/代理/更新/本地全文索引）与 chat_ui_test.dart（组件交互与撤回/引用/已读回归）
 ├── server-chat-module/                     # Spring Boot 聊天核心模块（宿主项目摘录）
-│   ├── schema-chat.sql                     # 6 张 chat_* 表与 game_user 扩展列
+│   ├── schema-chat.sql                     # 6 张 chat_* 表、game_user 扩展列与 chat_message 引用/撤回列
 │   └── src/main/java/cn/wenheblue/blog/
-│       ├── chat/                           # ChatService、ChatUpdateService、ChatPushService、ApnsClient、dto、event、domain
-│       ├── controller/ChatController.java  # /api/chat/* REST 入口
+│       ├── chat/                           # ChatService、ChatUpdateService、ChatPushService、ApnsClient、dto、event（含 Recall/Read）、domain
+│       ├── controller/ChatController.java  # /api/chat/* REST 入口（含 /messages/{id}/recall）
 │       └── ws/                             # ChatWebSocketHandler、ChatCalls
 └── docs/
-    ├── DEVELOPMENT.md                      # 本文档
-    ├── chat-0.3.0.md ~ chat-0.4.0.md       # 各版本发布与验收说明
+    ├── DEVELOPMENT.md                      # 本文档（同步更新至 v0.4.6）
+    ├── chat-0.3.0.md ~ chat-0.4.6.md       # 各版本发布与验收说明
     └── ios-apns-callkit.md                 # iOS 推送与 CallKit 接入说明
 ```
 
@@ -136,9 +138,16 @@ WenHeChat/
 | `chat_whitelist` | 严格模式准入名单 | `PRIMARY KEY (user_pid)` |
 | `chat_conversation` | 单聊 / 群聊会话头 | `UNIQUE KEY uk_chat_pair (pair_key)`（单聊防重复建会话） |
 | `chat_member` | 会话成员与已读游标 | `UNIQUE (conversation_id, user_pid)`、`KEY (user_pid, conversation_id)` |
-| `chat_message` | 消息正文与附件元数据 | `UNIQUE (conversation_id, client_msg_id)`（幂等防重）、`KEY (conversation_id, id)` |
+| `chat_message` | 消息正文、引用、撤回与附件元数据 | `UNIQUE (conversation_id, client_msg_id)`（幂等防重）、`KEY (conversation_id, id)` |
 | `chat_ws_ticket` | Redis 关闭时的 WS 一次性票据 | `PRIMARY KEY (ticket)`、`KEY (expires_at)` |
 | `chat_push_device` | iOS APNs / VoIP 设备令牌 | `token_kind` 与 `device_token` 使用 **`ascii`** 字符集（兼容 MySQL 5.7 767B 索引限制） |
+
+### 4.3 `chat_message` 扩展列（`v0.4.6`）
+
+| 列名 | 类型 | 可空 | 说明 |
+| --- | --- | --- | --- |
+| `reply_to_id` | `BIGINT` | YES | 被引用回复的原消息 ID（服务端校验必须属于同一会话） |
+| `recalled_at` | `DATETIME` | YES | 撤回时间戳；非空表示已撤回（原正文与图片 URL 已清空，不计入未读数，私有附件已清理） |
 
 ---
 
@@ -150,23 +159,25 @@ WenHeChat/
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/login` / `register` / `logout` | 公开 / 登录 | 站点账号互通登录、注册、退出（登录响应头像同步改写 `/oss-img/`） |
+| `POST` | `/api/auth/login` / `register` / `reset-password` / `logout` | 公开 / 登录 | 站点账号互通登录、注册、重置密码、退出（登录响应头像同步改写 `/oss-img/`） |
+| `GET` / `POST` | `/api/auth/captcha` · `/api/auth/send-code` | 公开 | 获取滑动验证票据与发送 60 秒冷却期短信/邮箱验证码 |
 | `GET` | `/api/auth/me` | 登录 | 获取当前用户身份 |
-| `POST` | `/api/auth/avatar` | 登录 | `multipart/form-data`（`file` ≤ 2 MB），上传头像至 OSS 并返回内联地址 |
+| `POST` | `/api/auth/avatar` | 登录 | `multipart/form-data`（`file` ≤ 2 MB，魔数校验 JPEG/PNG/GIF/WebP），上传头像至 OSS 并返回内联地址 |
 | `GET` | `/api/chat/access` | 登录 | 返回 `{enabled, restricted}` |
 | `GET` | `/api/chat/profile` | 登录+准入 | 获取本人完整资料（含 `chatId` 与脱敏 `accountHint`） |
 | `GET` | `/api/chat/profile/{pid}` | 登录+准入 | 获取好友资料（含 `chatId`，`accountHint` 固定为 `null`） |
 | `POST` | `/api/chat/profile` | 登录+准入 | 更新 `nickname` / `bio` / `gender` / `region`（各字段可选，兼容旧版仅传 `nickname`） |
 | `GET` | `/api/chat/contacts?q=` | 登录+准入 | 联系人搜索/列表（最多 200 人，按昵称升序，含头像/签名/性别/地区/活跃时间） |
 | `POST` | `/api/chat/ws-ticket` | 登录+准入 | 换取 60 秒一次性 WebSocket 票据 |
-| `GET` | `/api/chat/conversations` | 登录+准入 | 会话列表（含未读数与成员快照） |
+| `GET` | `/api/chat/conversations` | 登录+准入 | 会话列表（含未读数与成员快照；`MemberView` 含 `lastReadMessageId`） |
 | `POST` | `/api/chat/conversations` | 登录+准入 | 创建单聊（复用 `pair_key`）或群聊 |
-| `GET` | `/api/chat/messages?conversationId=&beforeId=&size=` | 登录+准入 | 历史消息分页（`senderAvatar` 动态查库刷新，`senderName` 保留历史值） |
-| `POST` | `/api/chat/messages` | 登录+准入 | 发送文字或图片消息（校验 `clientMsgId` 幂等与图片域名白名单） |
-| `POST` | `/api/chat/image` | 登录+准入 | 上传聊天图片（≤ 5 MB），返回 `/oss-img/chat/...` |
-| `POST` | `/api/chat/files` | 登录+准入 | 上传私密附件（1 B – 20 MiB，`multipart/form-data`） |
-| `GET` | `/api/chat/files/{id}` | 登录+准入+成员 | 下载私密附件（`application/octet-stream` + `no-store`） |
-| `POST` | `/api/chat/read` | 登录+准入 | 上报已读游标 |
+| `GET` | `/api/chat/messages?conversationId=&beforeId=&size=` | 登录+准入 | 历史消息分页（返回 `messages`、`hasMore` 与 `readCursors`；每条消息附带 `replyTo` 预览与 `recalled` 状态；`senderAvatar` 动态查库刷新） |
+| `POST` | `/api/chat/messages` | 登录+准入 | 发送文字或图片消息（校验 `clientMsgId` 幂等、可选同会话 `replyToId` 与图片域名白名单） |
+| `POST` | `/api/chat/messages/{id}/recall` | 登录+准入 | 撤回自己 2 分钟内发送的消息（幂等；清空内容与图片、事务提交后删私有附件、刷新会话摘要并广播 WS `recall`） |
+| `POST` | `/api/chat/image` | 登录+准入 | 上传聊天图片（≤ 5 MB，魔数校验），返回 `/oss-img/chat/...` |
+| `POST` | `/api/chat/files` | 登录+准入 | 上传私密附件（1 B – 20 MiB，`multipart/form-data`，支持可选 `replyToId` 参数） |
+| `GET` | `/api/chat/files/{id}` | 登录+准入+成员 | 下载私密附件（`application/octet-stream` + `no-store`；已撤回文件拒绝下载） |
+| `POST` | `/api/chat/read` | 登录+准入 | 上报已读游标；游标推进时实时向会话成员广播 WS `read` 事件 |
 | `GET` | `/api/chat/rtc` | 登录+准入 | 下发配置的 STUN / TURN 服务器 |
 | `POST` / `DELETE` | `/api/chat/push/devices` | 登录+准入 | 注册 / 注销 iOS APNs 或 VoIP 令牌 |
 | `GET` | `/api/chat/update?platform=&currentVersion=&build=` | **公开** | 检查客户端更新（`latestBuild > currentBuild` 判定） |
@@ -179,6 +190,8 @@ WenHeChat/
 - **服务端 → 客户端**：
   - `connected`：`{userPid, heartbeatIntervalMs, serverTime}`
   - `message`：新消息推送 `{message: MessageView}`
+  - `recall`：消息撤回广播 `{conversationId, messageId, senderPid, senderName, recalledAt, lastMessage, lastMessageAt}`
+  - `read`：已读游标实时回执 `{conversationId, readerPid, lastReadMessageId}`
   - `call`：1v1 通话信令转发（`invite` / `offer` / `answer` / `ice` / `accept` / `end` / `sync` 等）
   - `update`：发版广播 `{release: ReleaseInfo}`
   - `revoked`：严格白名单被移除，随即关闭连接
@@ -199,6 +212,12 @@ WenHeChat/
 3. **WebRTC 通话**：
    - 共享 `assets/rtc/` 页面（`index.html`、`call.js`、`call.css`）需与 `ios/Runner/rtc/` 保持字节级一致。
    - 默认开启回声消除、降噪与自动增益；支持摄像头前后/多设备 `replaceTrack` 切换、扬声器路由、摄像头不可用自动降级语音通话、8 秒断线宽限。
+4. **Android 后台持久保活与抗切换续传更新（`v0.4.2` – `v0.4.5`）**：
+   - **原生常驻长连接**：`ChatNotifyService`（`foregroundServiceType="remoteMessaging"` + `keepalive_v2` `IMPORTANCE_LOW` + `FOREGROUND_SERVICE_IMMEDIATE` + `stopWithTask="false"`）独立于 Flutter UI 引擎维护纯 Kotlin RFC-6455 TLS WebSocket 与 30s 心跳；`KeepaliveReceiver` 每 2 分钟低功耗兜底唤醒，`UnreadJob` 维护 200 条消息 ID 去重；主页返回键改 `moveTaskToBack(true)`；内置荣耀/华为/小米/OPPO/vivo 后台权限一键直达与冻结自动告警。
+   - **抗切换更新下载**：直连优先托管至系统 `DownloadManager`（切软件/锁屏不断），代理或异常自动降级前台服务 + `.part` HTTP `Range` 断点续传；已校验 SHA-256 的 APK 持久缓存，授完「安装未知应用」权限返回自动继续安装。
+5. **本地消息全文搜索（`v0.4.6`）**：
+   - **Android / Flutter**：`LocalMessageStore` 经 `MethodChannel("appDataDir")` 在应用私有目录按 `server|pid` 哈希原子落盘 `wenhe_msg_index_<hash>.json`（每会话上限 2000 条），登录后后台预热未缓存会话，退出登录自动清空；支持撤回事件联动刷新本地记录与引用预览。
+   - **Windows 桌面端**：`LocalStore` 基于浏览器 `IndexedDB`（库名 `wenhe_chat_local_v1`）持久化消息并镜像到内存，支持多词空格 AND 匹配、侧边栏全局命中高亮跳转以及会话内 `Ctrl+F` 搜索定位与「拉取更早」扩充索引。
 
 ---
 
@@ -265,7 +284,7 @@ flutter build apk --release --no-pub
 1. `desktop/chat/Program.cs`（`AssemblyVersion`、`UserAgent`）
 2. `desktop/chat/build.ps1`（输出 zip 文件名）
 3. `desktop/chat/web/chat.js`（`APP_VERSION`、`APP_BUILD`）
-4. `desktop/chat/web/index.html`（登录页底角版本号）
+4. `desktop/chat/web/index.html`（登录页底角版本号与设置弹窗版本号共 2 处）
 5. `flutter/chat_app/lib/config.dart`（`version`、`buildNumber`）
 6. `flutter/chat_app/pubspec.yaml`（`version: x.y.z+build`）
 7. `flutter/chat_app/test/chat_test.dart`（更新检测断言）
@@ -315,11 +334,16 @@ flutter build apk --release --no-pub
 | `v0.3.4` | `2026-12-29` | 蓝灰气泡、渐变头像、常驻搜索与输入体验改进 |
 | `v0.3.5` | `2026-12-29` | Apple HIG / Liquid Glass 双层毛玻璃旗舰视觉、自动深色模式与无障碍回退 |
 | `v0.4.0` | `2026-12-29` | `/oss-img/` 内联反代修复裂图（头像缩小 66 倍）、微信式通讯录、好友资料页、丰富个人资料、灰白功能图标 |
-| **`v0.4.1`** | **`2026-12-29`** | **内置注册/重置密码（滑动验证+验证码）、微信式极简个人页（点击单项即改即存）、修复双端图片/头像上传（CORS `/api/auth/**` + 魔数 MIME 识别）** |
+| `v0.4.1` | `2026-12-29` | 内置注册/重置密码（滑动验证+验证码）、微信式极简个人页（点击单项即改即存）、修复双端图片/头像上传（CORS `/api/auth/**` + 魔数 MIME 识别） |
+| `v0.4.2` | `2026-12-29` | 前台下载保活与已校验 APK 复用、高优先级消息横幅渠道 `messages_v2`、双端修复聊天消息上滑穿过打字框 |
+| `v0.4.3` | `2026-12-29` | Android 原生 `remoteMessaging` 前台纯 Kotlin WebSocket 长连接、返回键退居后台驻留、系统 `DownloadManager` + `.part` HTTP Range 断点续传更新 |
+| `v0.4.4` | `2026-12-29` | 保活通道升级 `keepalive_v2` + `KeepaliveReceiver` 2 分钟兜底唤醒 + 国产 ROM 后台冻结检测与权限直达；修复 Windows 长消息顶出底部打字框与个人栏 |
+| `v0.4.5` | `2026-12-29` | 修复 Android「退出登录」与「开始新对话」底部弹窗透明透出底层导航栏及拖动条横拉问题，统一采用高对比度 `AppSheet` 毛玻璃卡片 |
+| **`v0.4.6`** | **`2026-12-29`** | **全栈新增 2 分钟消息撤回、引用回复（点击跳转高亮）、单/群聊细化已读回执（含群已读/未读成员详情）及双端本地消息全文搜索（Android JSON 索引 / Windows IndexedDB）** |
 
 ### 后续建议路线
 
 1. **iOS 签名与真机验收**：在 macOS/Xcode 环境中配置签名证书、APNs `.p8` 秘钥并启用 `blog.chat.apns.enabled=true`，验证冷启动 VoIP 来电与蓝牙/扬声器路由。
 2. **Windows 代码签名**：引入代码签名证书消除 SmartScreen 未知发布者提示。
 3. **群聊管理增强**：群公告、成员踢出/邀请、群昵称与群头像上传。
-4. **消息交互完善**：消息撤回、引用回复、已读回执细化及本地消息全文搜索。
+4. **多实例水平扩展**：引入 Redis Pub/Sub 跨节点消息、撤回/已读与通话信令路由。

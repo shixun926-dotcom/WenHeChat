@@ -249,6 +249,9 @@ class MainActivity : FlutterActivity() {
                     moveTaskToBack(true)
                     result.success(true)
                 }
+                "appDataDir" -> {
+                    result.success(filesDir.absolutePath)
+                }
                 "setActiveConversation" -> {
                     ChatNotifyService.activeConversationId = (method.arguments as? Number)?.toLong() ?: 0L
                     result.success(null)

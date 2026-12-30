@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../chat_socket.dart';
 import '../config.dart';
+import '../local_message_store.dart';
 import '../models.dart';
 import '../store.dart';
 import '../theme.dart';
@@ -39,13 +40,17 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     with WidgetsBindingObserver {
   late final ApiClient api;
   late final ChatSocket socket;
+  late final LocalMessageStore localStore;
   final _searchController = TextEditingController();
   final _contactSearchController = TextEditingController();
 
   StreamSubscription<ChatMessage>? _messageSub;
+  StreamSubscription<RecallEvent>? _recallSub;
+  StreamSubscription<ReadReceiptEvent>? _readSub;
   StreamSubscription<String>? _statusSub;
   StreamSubscription<int>? _openConvSub;
   StreamSubscription<UpdateInfo>? _updateSub;
+  bool _warmingLocalCache = false;
   String? _shownUpdateVersion;
   Timer? _reloadTimer;
   Timer? _searchDebounce;
@@ -77,6 +82,17 @@ class _ConversationsScreenState extends State<ConversationsScreen>
         ChatSocket(
             api: ApiClient(baseUrl: widget.store.baseUrl, store: widget.store));
     api = socket.api;
+    localStore = LocalMessageStore(
+      accountKey: LocalMessageStore.safeKey(
+          widget.store.baseUrl, widget.store.myPid),
+      inMemoryOnly: widget.createSocket != null,
+    );
+    unawaited(localStore.init().then((_) {
+      if (mounted) {
+        setState(() {});
+        unawaited(_warmLocalCache());
+      }
+    }));
     _status = socket.lastStatus;
     if (Platform.isAndroid) {
       unawaited(_syncNativeAuth());
@@ -104,6 +120,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       }
     });
     _messageSub = socket.messages.listen((msg) {
+      localStore.upsert(msg.conversationId, [msg]);
       _scheduleReload();
       if (!widget.store.alerts ||
           !Platform.isAndroid ||
@@ -123,6 +140,13 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           'messageId': msg.id,
         });
       }
+    });
+    _recallSub = socket.recalls.listen((e) {
+      localStore.markRecalled(e.conversationId, e.messageId, e.recalledAt);
+      _scheduleReload();
+    });
+    _readSub = socket.readReceipts.listen((_) {
+      _scheduleReload();
     });
     _statusSub = socket.status.listen((value) {
       if (!mounted) return;
@@ -203,11 +227,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     _searchDebounce?.cancel();
     _bgCheckTimer?.cancel();
     _messageSub?.cancel();
+    _recallSub?.cancel();
+    _readSub?.cancel();
     _statusSub?.cancel();
     _openConvSub?.cancel();
     _updateSub?.cancel();
     _searchController.dispose();
     _contactSearchController.dispose();
+    localStore.dispose();
     socket.dispose();
     super.dispose();
   }
@@ -289,6 +316,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
         context,
         items.expand((c) => [c.avatarUrl, ...c.members.map((m) => m.avatarUrl)]),
       );
+      unawaited(_warmLocalCache());
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -306,9 +334,36 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     }
   }
 
+  Future<void> _warmLocalCache() async {
+    if (_warmingLocalCache ||
+        _leaving ||
+        !mounted ||
+        widget.createSocket != null ||
+        _items.isEmpty) {
+      return;
+    }
+    _warmingLocalCache = true;
+    try {
+      var fetched = 0;
+      for (final c in List<Conversation>.from(_items)) {
+        if (_leaving || !mounted || fetched >= 12) break;
+        if (localStore.hasConversation(c.id)) continue;
+        try {
+          final page = await api.messages(c.id, size: 50);
+          localStore.upsert(c.id, page.messages);
+          fetched++;
+        } catch (_) {}
+      }
+      if (mounted && _query.isNotEmpty) setState(() {});
+    } finally {
+      _warmingLocalCache = false;
+    }
+  }
+
   Future<void> _logout() async {
     if (_leaving) return;
     _leaving = true;
+    await localStore.clearCurrent();
     if (Platform.isAndroid) {
       await _syncNativeAuth(clear: true);
       try {
@@ -394,7 +449,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     if (confirmed == true) await _logout();
   }
 
-  Future<void> _open(Conversation conversation) async {
+  Future<void> _open(Conversation conversation,
+      {int? highlightMessageId}) async {
     FocusScope.of(context).unfocus();
     _openId = conversation.id;
     if (Platform.isAndroid) {
@@ -417,6 +473,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           socket: socket,
           store: widget.store,
           conversation: conversation,
+          localStore: localStore,
+          initialHighlightMessageId: highlightMessageId,
         ),
       ),
     );
@@ -551,6 +609,9 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   @override
   Widget build(BuildContext context) {
     final items = _filtered;
+    final messageHits =
+        _query.isEmpty ? const <LocalSearchHit>[] : localStore.search(_query, limit: 40);
+    final convById = {for (final c in _items) c.id: c};
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final totalUnread = _items.fold<int>(0, (sum, c) => sum + c.unread);
@@ -693,42 +754,110 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                               child: _buildBgFreezeBanner(),
                             ),
                           ),
-                        if (items.isEmpty)
+                        if (items.isEmpty && messageHits.isEmpty)
                           SliverFillRemaining(
                             hasScrollBody: false,
                             child: _buildEmptySliverContent(),
                           )
-                        else
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                                16, 0, 16, bottomPad + 98),
-                            sliver: SliverToBoxAdapter(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: AppColors.card,
-                                  borderRadius: BorderRadius.circular(22),
-                                  border: Border.all(
-                                    color: AppColors.line2,
-                                    width: 0.6,
+                        else ...[
+                          if (items.isNotEmpty) ...[
+                            if (_query.isNotEmpty && messageHits.isNotEmpty)
+                              const SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(22, 0, 22, 6),
+                                  child: Text(
+                                    '会话',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.slate500,
+                                    ),
                                   ),
-                                  boxShadow: AppColors.softShadow,
                                 ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Column(
-                                  children: [
-                                    for (var i = 0; i < items.length; i++) ...[
-                                      if (i > 0)
-                                        const Divider(
-                                            indent: 78,
-                                            height: 0.5,
-                                            thickness: 0.5),
-                                      _buildConversationTile(items[i]),
+                              ),
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  messageHits.isNotEmpty ? 14 : bottomPad + 98),
+                              sliver: SliverToBoxAdapter(
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: AppColors.card,
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: AppColors.line2,
+                                      width: 0.6,
+                                    ),
+                                    boxShadow: AppColors.softShadow,
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: Column(
+                                    children: [
+                                      for (var i = 0; i < items.length; i++) ...[
+                                        if (i > 0)
+                                          const Divider(
+                                              indent: 78,
+                                              height: 0.5,
+                                              thickness: 0.5),
+                                        _buildConversationTile(items[i]),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
+                          ],
+                          if (messageHits.isNotEmpty) ...[
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(22, 2, 22, 6),
+                                child: Text(
+                                  '本地聊天记录（${messageHits.length}）',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.slate500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                  16, 0, 16, bottomPad + 98),
+                              sliver: SliverToBoxAdapter(
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: AppColors.card,
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: AppColors.line2,
+                                      width: 0.6,
+                                    ),
+                                    boxShadow: AppColors.softShadow,
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: Column(
+                                    children: [
+                                      for (var i = 0;
+                                          i < messageHits.length;
+                                          i++) ...[
+                                        if (i > 0)
+                                          const Divider(
+                                              indent: 72,
+                                              height: 0.5,
+                                              thickness: 0.5),
+                                        _buildSearchHitTile(
+                                            messageHits[i], convById),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ],
                     ),
                   )
@@ -1464,6 +1593,110 @@ class _ConversationsScreenState extends State<ConversationsScreen>
         ),
       ),
     );
+  }
+
+  Widget _buildSearchHitTile(
+      LocalSearchHit hit, Map<int, Conversation> convById) {
+    final conv = convById[hit.conversationId];
+    final title = conv?.displayName.isNotEmpty == true
+        ? conv!.displayName
+        : hit.message.senderName;
+    final prefix = conv?.type == 'group' && hit.message.senderName.isNotEmpty
+        ? '${hit.message.senderName}: '
+        : '';
+    return SpringTap(
+      onTap: conv == null
+          ? null
+          : () => _open(conv, highlightMessageId: hit.message.id),
+      pressedScale: 0.985,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+        child: Row(
+          children: [
+            AppAvatar(
+              name: title,
+              imageUrl: conv?.avatarUrl ?? hit.message.senderAvatar,
+              size: 44,
+              isGroup: conv?.type == 'group',
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                      ),
+                      if (hit.message.createdAt != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          Fmt.listTime(hit.message.createdAt!),
+                          style: const TextStyle(
+                              fontSize: 11.5, color: AppColors.slate500),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text.rich(
+                    _highlightSpans('$prefix${hit.snippet}', hit.tokens),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13, height: 1.35, color: AppColors.slate600),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  TextSpan _highlightSpans(String text, List<String> tokens) {
+    if (tokens.isEmpty) return TextSpan(text: text);
+    final lower = text.toLowerCase();
+    final spans = <TextSpan>[];
+    var pos = 0;
+    while (pos < text.length) {
+      var bestIdx = -1;
+      var bestLen = 0;
+      for (final tok in tokens) {
+        final i = lower.indexOf(tok, pos);
+        if (i >= 0 && (bestIdx < 0 || i < bestIdx)) {
+          bestIdx = i;
+          bestLen = tok.length;
+        }
+      }
+      if (bestIdx < 0 || bestLen <= 0) {
+        spans.add(TextSpan(text: text.substring(pos)));
+        break;
+      }
+      if (bestIdx > pos) {
+        spans.add(TextSpan(text: text.substring(pos, bestIdx)));
+      }
+      spans.add(TextSpan(
+        text: text.substring(bestIdx, bestIdx + bestLen),
+        style: const TextStyle(
+          color: AppColors.accentText,
+          fontWeight: FontWeight.w700,
+        ),
+      ));
+      pos = bestIdx + bestLen;
+    }
+    return TextSpan(children: spans);
   }
 
   Widget _buildConversationTile(Conversation item) {

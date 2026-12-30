@@ -319,24 +319,33 @@ class ApiClient {
   }
 
   Future<ChatMessage> sendText(int conversationId, String content,
-      {String? clientMsgId}) async {
-    final data = await _request('POST', '/api/chat/messages', body: {
+      {String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
       'conversationId': conversationId,
       'kind': 'text',
       'content': content,
       'clientMsgId': clientMsgId ?? newClientMsgId(),
-    });
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
     return ChatMessage.fromJson(data);
   }
 
   Future<ChatMessage> sendImage(int conversationId, String imageUrl,
-      {String? clientMsgId}) async {
-    final data = await _request('POST', '/api/chat/messages', body: {
+      {String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
       'conversationId': conversationId,
       'kind': 'image',
       'imageUrl': imageUrl,
       'clientMsgId': clientMsgId ?? newClientMsgId(),
-    });
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
+    return ChatMessage.fromJson(data);
+  }
+
+  Future<ChatMessage> recallMessage(int messageId) async {
+    final data = await _request('POST', '/api/chat/messages/$messageId/recall');
     return ChatMessage.fromJson(data);
   }
 
@@ -519,11 +528,18 @@ class ApiClient {
         query: remove ? {'pid': value} : null);
   }
 
-  Future<ChatMessage> sendFile(int id, String name, Uint8List bytes) async {
+  Future<ChatMessage> sendFile(int id, String name, Uint8List bytes,
+      {int? replyToId}) async {
+    final fields = <String, String>{
+      'conversationId': '$id',
+      'clientMsgId': newClientMsgId(),
+    };
+    if (replyToId != null && replyToId > 0) {
+      fields['replyToId'] = '$replyToId';
+    }
     final request = http.MultipartRequest('POST', _uri('/api/chat/files'))
       ..headers['Authorization'] = store.token
-      ..fields
-          .addAll({'conversationId': '$id', 'clientMsgId': newClientMsgId()})
+      ..fields.addAll(fields)
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: name));
     return ChatMessage.fromJson(_decode(await _send(request, 120)));
   }

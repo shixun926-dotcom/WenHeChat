@@ -4,6 +4,28 @@
 
 ---
 
+## v0.4.6 · 2026-12-29 — 消息撤回、引用回复、已读回执细化 & 本地消息全文搜索
+
+完整发布记录与校验值见 [docs/chat-0.4.6.md](docs/chat-0.4.6.md)。
+
+- **版本号**：统一升至 **`0.4.6`**（Android `0.4.6+15` / Windows `0.4.6.0`），同步升级线上 Spring Boot 服务端及 MySQL `chat_message` 可空列（`reply_to_id`、`recalled_at`），向后兼容旧版客户端。
+- **消息撤回（2 分钟内）**：
+  - 后端新增 `POST /api/chat/messages/{id}/recall`（仅发送者 2 分钟内可用、幂等），清空正文与图片地址、在事务提交后清理私有附件文件、更新会话最新摘要并排除在未读数之外，同时通过 WebSocket 广播 `type: "recall"`。
+  - 双端实时替换为居中系统撤回条（`你撤回了一条消息` / `XXX 撤回了一条消息`），并将引用该消息的预览卡片同步刷新为「原消息已撤回」。
+- **引用回复**：
+  - 文本、图片、文件发送均支持携带可选 `replyToId`（同会话归属校验），列表分页批量加载 `ReplyPreview`。
+  - 双端输入框上方新增可取消的待引用预览条；气泡内嵌可点击引用卡片，点击自动定位跳转至原消息（支持自动翻页拉取）并高亮闪烁提示。
+- **已读回执细化**：
+  - `MemberView` 新增 `lastReadMessageId`、`MessagePage` 新增 `readCursors`；`markRead` 推进时实时广播 WebSocket `type: "read"` 回执事件。
+  - 单聊实时区分 `✓ 未读` 与 `✓✓ 已读`；群聊展示 `未读` / `N 人已读` / `全部已读`，点击可查看已读与未读成员详情列表。
+- **本地消息全文搜索**：
+  - **Android / Flutter**：新增 `LocalMessageStore`（应用私有目录按账号原子落盘 JSON 缓存），登录后后台预热未缓存会话，退出登录自动清理。
+  - **Windows 桌面端**：新增基于 `IndexedDB`（`wenhe_chat_local_v1`）的按账号本地消息索引与后台预热。
+  - 支持空格多词 AND 检索：会话列表全局搜索新增「本地聊天记录」命中分组并高亮关键词，点击直达对应消息；会话内支持顶部搜索按钮 / `Ctrl+F` 定位、上下条切换与「拉取更早」扩展本地索引。
+- **验证**：后端 `mvn clean package` **31/31 测试全部通过** 并部署至生产 MySQL 验证通过；Flutter `flutter analyze` 0 error / 0 warning、`flutter test` **20 通过 / 1 可选跳过**；Windows `node --check` 与无头 Edge CDP 全功能/视觉回归零报错；线上双端 SHA-256、`Range 206`、`/api/chat/update` 与公网 `/api/chat/messages/0/recall` 路由验收通过。
+
+---
+
 ## v0.4.5 · 2026-12-29 — Android 后台持久保活、抗切换断点续传更新、Windows 布局修复 & 底部弹窗完善
 
 完整发布记录见 [docs/chat-0.4.5.md](docs/chat-0.4.5.md)（含 [v0.4.2](docs/chat-0.4.2.md)、[v0.4.3](docs/chat-0.4.3.md)、[v0.4.4](docs/chat-0.4.4.md) 演进）。

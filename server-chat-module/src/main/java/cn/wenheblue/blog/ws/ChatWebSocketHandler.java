@@ -3,6 +3,8 @@ package cn.wenheblue.blog.ws;
 import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
+import cn.wenheblue.blog.chat.event.ChatMessageRecalledEvent;
+import cn.wenheblue.blog.chat.event.ChatReadEvent;
 import cn.wenheblue.blog.chat.event.ChatUpdateEvent;
 import cn.wenheblue.blog.config.BlogProperties;
 import cn.wenheblue.blog.service.SiteAuthService;
@@ -191,6 +193,32 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("type", "message");
         frame.put("message", holder.payload);
+        broadcast(event.memberPids(), frame);
+    }
+
+    @TransactionalEventListener
+    public void onMessageRecalled(ChatMessageRecalledEvent event) {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "recall");
+        frame.put("conversationId", event.conversationId());
+        frame.put("messageId", event.messageId());
+        frame.put("recalledByPid", event.recalledByPid());
+        frame.put("recalledByName", event.recalledByName());
+        frame.put("recalledAt", event.recalledAt() == null ? null : event.recalledAt().toString());
+        if (event.lastMessage() != null) {
+            frame.put("lastMessage", event.lastMessage());
+        }
+        broadcast(event.memberPids(), frame);
+    }
+
+    @TransactionalEventListener
+    public void onRead(ChatReadEvent event) {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "read");
+        frame.put("conversationId", event.conversationId());
+        frame.put("readerPid", event.readerPid());
+        frame.put("readerName", event.readerName());
+        frame.put("lastReadMessageId", event.lastReadMessageId());
         broadcast(event.memberPids(), frame);
     }
 

@@ -106,9 +106,10 @@ public class ChatController {
     public ApiResponse<ChatViews.MessageView> sendFile(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestParam long conversationId, @RequestParam String clientMsgId,
+            @RequestParam(required = false) Long replyToId,
             @RequestParam("file") MultipartFile file) {
         return ApiResponse.ok(chat.sendFile(auth.requireUser(SiteAuthService.parseToken(authorization)),
-                conversationId, clientMsgId, file));
+                conversationId, clientMsgId, file, replyToId));
     }
 
     @GetMapping("/files/{id}")
@@ -172,6 +173,14 @@ public class ChatController {
             @Valid @RequestBody ChatViews.SendMessageRequest request) {
         SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
         return ApiResponse.ok(chat.sendMessage(user, request));
+    }
+
+    @PostMapping("/messages/{id}/recall")
+    public ApiResponse<ChatViews.MessageView> recall(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.recallMessage(user, id));
     }
 
     @PostMapping("/read")

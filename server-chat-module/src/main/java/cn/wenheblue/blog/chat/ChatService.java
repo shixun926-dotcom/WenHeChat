@@ -12,6 +12,8 @@ import cn.wenheblue.blog.chat.domain.ChatWsTicket;
 import cn.wenheblue.blog.chat.domain.ChatWsTicketMapper;
 import cn.wenheblue.blog.chat.dto.ChatViews;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
+import cn.wenheblue.blog.chat.event.ChatMessageRecalledEvent;
+import cn.wenheblue.blog.chat.event.ChatReadEvent;
 import cn.wenheblue.blog.common.BizException;
 import cn.wenheblue.blog.config.BlogProperties;
 import cn.wenheblue.blog.domain.GameUser;
@@ -35,10 +37,12 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -184,6 +188,7 @@ public class ChatService {
             total += messageMapper.selectCount(new LambdaQueryWrapper<ChatMessage>()
                     .eq(ChatMessage::getConversationId, member.getConversationId())
                     .ne(ChatMessage::getSenderPid, pid)
+                    .isNull(ChatMessage::getRecalledAt)
                     .gt(ChatMessage::getId, lastRead));
         }
         return total;
@@ -443,8 +448,9 @@ public class ChatService {
         for (ChatMember member : members) {
             SiteAuthService.AuthUser u = auth.userByPid(member.getUserPid());
             if (u != null) {
+                long readId = member.getLastReadMessageId() == null ? 0L : member.getLastReadMessageId();
                 memberViews.add(new ChatViews.MemberView(u.pid(), u.nickname(),
-                        storage.toInlineAvatarThumb(u.avatarUrl()), member.getRole()));
+                        storage.toInlineAvatarThumb(u.avatarUrl()), member.getRole(), readId));
             }
         }
         String displayName = conversation.getName();
@@ -463,6 +469,7 @@ public class ChatService {
             unread = messageMapper.selectCount(new LambdaQueryWrapper<ChatMessage>()
                     .eq(ChatMessage::getConversationId, conversation.getId())
                     .ne(ChatMessage::getSenderPid, viewerPid)
+                    .isNull(ChatMessage::getRecalledAt)
                     .gt(ChatMessage::getId, lastRead));
         }
         return new ChatViews.ConversationView(conversation.getId(), conversation.getType(), conversation.getName(),
@@ -499,7 +506,16 @@ public class ChatService {
                 : userMapper.selectBatchIds(senderPids).stream()
                     .filter(u -> u.getAvatarUrl() != null && !u.getAvatarUrl().isBlank())
                     .collect(Collectors.toMap(GameUser::getPid, GameUser::getAvatarUrl, (a, b) -> a));
-        return new ChatViews.MessagePage(rows.stream().map(m -> toView(m, liveAvatars)).toList(), hasMore);
+        Map<Long, ChatMessage> replyMap = loadReplyMap(rows);
+        Map<String, Long> readCursors = new LinkedHashMap<>();
+        for (ChatMember m : memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getConversationId, conversationId))) {
+            readCursors.put(m.getUserPid(), m.getLastReadMessageId() == null ? 0L : m.getLastReadMessageId());
+        }
+        return new ChatViews.MessagePage(
+                rows.stream().map(m -> toView(m, liveAvatars, replyMap)).toList(),
+                hasMore,
+                readCursors);
     }
 
     @Transactional
@@ -525,12 +541,18 @@ public class ChatService {
             throw new BizException("不支持的消息类型");
         }
 
-        return persist(user, request.conversationId(), clientMsgId, kind, content, imageUrl, null);
+        return persist(user, request.conversationId(), clientMsgId, kind, content, imageUrl, null, request.replyToId());
     }
 
     @Transactional
     public ChatViews.MessageView sendFile(SiteAuthService.AuthUser user, long conversationId,
                                           String clientId, MultipartFile file) {
+        return sendFile(user, conversationId, clientId, file, null);
+    }
+
+    @Transactional
+    public ChatViews.MessageView sendFile(SiteAuthService.AuthUser user, long conversationId,
+                                          String clientId, MultipartFile file, Long replyToId) {
         requireWhitelisted(user.pid());
         if (findMember(conversationId, user.pid()) == null) throw new BizException("你不在该会话中");
         if (file.isEmpty() || file.getSize() > 20L * 1024 * 1024) throw new BizException("请选择 1 字节至 20 MB 的文件");
@@ -541,7 +563,7 @@ public class ChatService {
         if (name.isBlank() || name.length() > 180 || name.equals(".") || name.equals("..")
                 || name.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                         || "<>:\"|?*".indexOf(c) >= 0)) throw new BizException("文件名不合法或过长");
-        return persist(user, conversationId, clientId.trim(), "file", name, null, file);
+        return persist(user, conversationId, clientId.trim(), "file", name, null, file, replyToId);
     }
 
     private Path filePath(long id) {
@@ -575,13 +597,75 @@ public class ChatService {
     public Attachment download(SiteAuthService.AuthUser user, long id) {
         requireWhitelisted(user.pid());
         ChatMessage msg = messageMapper.selectById(id);
-        if (msg == null || !"file".equals(msg.getKind()) || findMember(msg.getConversationId(), user.pid()) == null
+        if (msg == null || msg.getRecalledAt() != null || !"file".equals(msg.getKind())
+                || findMember(msg.getConversationId(), user.pid()) == null
                 || !Files.isRegularFile(filePath(id))) throw new BizException("文件不存在或无权查看");
         return new Attachment(msg.getContent(), filePath(id));
     }
 
+    /** 2 分钟内允许发送者撤回自己的消息，清除正文/附件并实时广播。 */
+    @Transactional
+    public ChatViews.MessageView recallMessage(SiteAuthService.AuthUser user, Long messageId) {
+        requireWhitelisted(user.pid());
+        if (messageId == null || messageId <= 0) throw new BizException("消息不存在");
+        ChatMessage msg = messageMapper.selectById(messageId);
+        if (msg == null || findMember(msg.getConversationId(), user.pid()) == null) {
+            throw new BizException("消息不存在或无权操作");
+        }
+        if (!user.pid().equals(msg.getSenderPid())) {
+            throw new BizException("只能撤回自己发送的消息");
+        }
+        if (msg.getRecalledAt() != null) {
+            return toView(msg, Map.of(), loadReplyMap(List.of(msg)));
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (msg.getCreatedAt() != null && msg.getCreatedAt().plusMinutes(2).isBefore(now)) {
+            throw new BizException("发送超过 2 分钟的消息无法撤回");
+        }
+
+        messageMapper.update(null, new LambdaUpdateWrapper<ChatMessage>()
+                .eq(ChatMessage::getId, msg.getId())
+                .set(ChatMessage::getRecalledAt, now)
+                .set(ChatMessage::getContent, "")
+                .set(ChatMessage::getImageUrl, null));
+        msg.setRecalledAt(now);
+        msg.setContent("");
+        msg.setImageUrl(null);
+
+        if ("file".equals(msg.getKind())) {
+            Path path = filePath(msg.getId());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+                }
+            });
+        }
+
+        String lastMessagePreview = null;
+        ChatMessage latest = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
+                .eq(ChatMessage::getConversationId, msg.getConversationId())
+                .orderByDesc(ChatMessage::getId)
+                .last("LIMIT 1"));
+        if (latest != null && Objects.equals(latest.getId(), msg.getId())) {
+            lastMessagePreview = user.nickname() + " 撤回了一条消息";
+            conversationMapper.update(null, new LambdaUpdateWrapper<ChatConversation>()
+                    .eq(ChatConversation::getId, msg.getConversationId())
+                    .set(ChatConversation::getLastMessage, lastMessagePreview)
+                    .set(ChatConversation::getUpdatedAt, now));
+        }
+
+        Set<String> pids = new LinkedHashSet<>(memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getConversationId, msg.getConversationId())).stream()
+                .map(ChatMember::getUserPid).toList());
+        publisher.publishEvent(new ChatMessageRecalledEvent(
+                msg.getConversationId(), msg.getId(), user.pid(), user.nickname(), now, lastMessagePreview, pids));
+        return toView(msg, Map.of(), loadReplyMap(List.of(msg)));
+    }
+
     private ChatViews.MessageView persist(SiteAuthService.AuthUser user, Long convId, String clientMsgId,
-                                          String kind, String content, String imageUrl, MultipartFile file) {
+                                          String kind, String content, String imageUrl, MultipartFile file,
+                                          Long replyToId) {
         ChatMessage existing = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
                 .eq(ChatMessage::getConversationId, convId)
                 .eq(ChatMessage::getClientMsgId, clientMsgId));
@@ -589,7 +673,15 @@ public class ChatService {
             if (!existing.getSenderPid().equals(user.pid()) || !existing.getKind().equals(kind)) {
                 throw new BizException("消息 ID 冲突");
             }
-            return toView(existing);
+            return toView(existing, Map.of(), loadReplyMap(List.of(existing)));
+        }
+
+        ChatMessage replyTarget = null;
+        if (replyToId != null && replyToId > 0) {
+            replyTarget = messageMapper.selectById(replyToId);
+            if (replyTarget == null || !convId.equals(replyTarget.getConversationId())) {
+                throw new BizException("引用的原消息不存在");
+            }
         }
 
         ChatMessage message = new ChatMessage();
@@ -600,6 +692,7 @@ public class ChatService {
         message.setKind(kind);
         message.setContent("image".equals(kind) ? "" : content);
         message.setImageUrl("image".equals(kind) ? imageUrl : null);
+        message.setReplyToId(replyTarget == null ? null : replyTarget.getId());
         message.setClientMsgId(clientMsgId);
         message.setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
@@ -622,7 +715,8 @@ public class ChatService {
             conversationMapper.updateById(conversation);
         }
 
-        ChatViews.MessageView view = toView(message);
+        Map<Long, ChatMessage> replyMap = replyTarget == null ? Map.of() : Map.of(replyTarget.getId(), replyTarget);
+        ChatViews.MessageView view = toView(message, Map.of(), replyMap);
         Set<String> pids = new LinkedHashSet<>(memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
                 .eq(ChatMember::getConversationId, convId)).stream()
                 .map(ChatMember::getUserPid).toList());
@@ -642,9 +736,15 @@ public class ChatService {
         }
         long current = member.getLastReadMessageId() == null ? 0 : member.getLastReadMessageId();
         if (messageId > current) {
-            memberMapper.update(null, new LambdaUpdateWrapper<ChatMember>()
+            int updated = memberMapper.update(null, new LambdaUpdateWrapper<ChatMember>()
                     .eq(ChatMember::getId, member.getId()).lt(ChatMember::getLastReadMessageId, messageId)
                     .set(ChatMember::getLastReadMessageId, messageId));
+            if (updated > 0) {
+                Set<String> pids = new LinkedHashSet<>(memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                        .eq(ChatMember::getConversationId, conversationId)).stream()
+                        .map(ChatMember::getUserPid).toList());
+                publisher.publishEvent(new ChatReadEvent(conversationId, user.pid(), user.nickname(), messageId, pids));
+            }
         }
     }
 
@@ -653,14 +753,48 @@ public class ChatService {
         return storage.toInlineUrl(storage.uploadChatImage(file));
     }
 
-    private ChatViews.MessageView toView(ChatMessage message) {
-        return toView(message, Map.of());
+    private Map<Long, ChatMessage> loadReplyMap(List<ChatMessage> rows) {
+        Set<Long> ids = rows.stream()
+                .map(ChatMessage::getReplyToId)
+                .filter(id -> id != null && id > 0)
+                .collect(Collectors.toSet());
+        if (ids.isEmpty()) return Map.of();
+        return messageMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(ChatMessage::getId, Function.identity(), (a, b) -> a));
     }
 
-    private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars) {
+    private ChatViews.ReplyPreview toReplyPreview(ChatMessage target) {
+        if (target == null) return null;
+        boolean recalled = target.getRecalledAt() != null;
+        String text = "";
+        if (!recalled) {
+            text = switch (target.getKind() == null ? "text" : target.getKind()) {
+                case "image" -> "[图片]";
+                case "file" -> "[文件] " + (target.getContent() == null ? "" : target.getContent());
+                default -> target.getContent() == null ? "" : target.getContent();
+            };
+            if (text.length() > 120) {
+                int end = Character.isHighSurrogate(text.charAt(118)) ? 118 : 119;
+                text = text.substring(0, end) + "…";
+            }
+        }
+        return new ChatViews.ReplyPreview(
+                target.getId(), target.getSenderPid(), target.getSenderName(),
+                target.getKind(), text, recalled);
+    }
+
+    private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars,
+                                         Map<Long, ChatMessage> replyMap) {
         String rawAvatar = liveAvatars.getOrDefault(message.getSenderPid(), message.getSenderAvatar());
-        return new ChatViews.MessageView(message.getId(), message.getConversationId(), message.getSenderPid(),
-                message.getSenderName(), storage.toInlineAvatarThumb(rawAvatar), message.getKind(), message.getContent(),
-                storage.toInlineUrl(message.getImageUrl()), message.getClientMsgId(), message.getCreatedAt());
+        boolean recalled = message.getRecalledAt() != null;
+        ChatViews.ReplyPreview reply = message.getReplyToId() == null ? null
+                : toReplyPreview(replyMap.get(message.getReplyToId()));
+        return new ChatViews.MessageView(
+                message.getId(), message.getConversationId(), message.getSenderPid(),
+                message.getSenderName(), storage.toInlineAvatarThumb(rawAvatar), message.getKind(),
+                recalled ? "" : message.getContent(),
+                recalled ? null : storage.toInlineUrl(message.getImageUrl()),
+                message.getClientMsgId(), message.getCreatedAt(),
+                message.getReplyToId(), reply, recalled, message.getRecalledAt());
     }
 }
