@@ -6,18 +6,28 @@ import cn.wenheblue.blog.chat.domain.ChatMember;
 import cn.wenheblue.blog.chat.domain.ChatMemberMapper;
 import cn.wenheblue.blog.chat.domain.ChatMessage;
 import cn.wenheblue.blog.chat.domain.ChatMessageMapper;
+import cn.wenheblue.blog.chat.domain.ChatOrgGroup;
+import cn.wenheblue.blog.chat.domain.ChatOrgGroupMapper;
+import cn.wenheblue.blog.chat.domain.ChatSticker;
+import cn.wenheblue.blog.chat.domain.ChatStickerMapper;
 import cn.wenheblue.blog.chat.domain.ChatWhitelist;
 import cn.wenheblue.blog.chat.domain.ChatWhitelistMapper;
 import cn.wenheblue.blog.chat.domain.ChatWsTicket;
 import cn.wenheblue.blog.chat.domain.ChatWsTicketMapper;
 import cn.wenheblue.blog.chat.dto.ChatViews;
+import cn.wenheblue.blog.chat.event.ChatConversationUpdatedEvent;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
 import cn.wenheblue.blog.chat.event.ChatMessageRecalledEvent;
+import cn.wenheblue.blog.chat.event.ChatOrgChangedEvent;
 import cn.wenheblue.blog.chat.event.ChatReadEvent;
 import cn.wenheblue.blog.common.BizException;
 import cn.wenheblue.blog.config.BlogProperties;
 import cn.wenheblue.blog.domain.GameUser;
 import cn.wenheblue.blog.domain.GameUserMapper;
+import cn.wenheblue.blog.image.ImageService;
+import cn.wenheblue.blog.image.ImageViews;
+import cn.wenheblue.blog.image.domain.ImageAsset;
+import cn.wenheblue.blog.image.domain.ImageReference;
 import cn.wenheblue.blog.service.OssStorageService;
 import cn.wenheblue.blog.service.RedisStateStore;
 import cn.wenheblue.blog.service.SiteAuthService;
@@ -33,6 +43,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Collator;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -52,10 +63,14 @@ import java.util.stream.Collectors;
 @Service
 public class ChatService {
 
+    private static final int MAX_STICKERS_PER_USER = 100;
+
     private final ChatConversationMapper conversationMapper;
     private final ChatMemberMapper memberMapper;
     private final ChatMessageMapper messageMapper;
     private final ChatWhitelistMapper whitelistMapper;
+    private final ChatOrgGroupMapper orgGroupMapper;
+    private final ChatStickerMapper stickerMapper;
     private final ChatWsTicketMapper ticketMapper;
     private final GameUserMapper userMapper;
     private final SiteAuthService auth;
@@ -63,16 +78,20 @@ public class ChatService {
     private final BlogProperties properties;
     private final ApplicationEventPublisher publisher;
     private final RedisStateStore redis;
+    private final ImageService imageService;
 
     public ChatService(ChatConversationMapper conversationMapper, ChatMemberMapper memberMapper,
                        ChatMessageMapper messageMapper, ChatWhitelistMapper whitelistMapper,
+                       ChatOrgGroupMapper orgGroupMapper, ChatStickerMapper stickerMapper,
                        ChatWsTicketMapper ticketMapper, GameUserMapper userMapper, SiteAuthService auth,
                        OssStorageService storage, BlogProperties properties, ApplicationEventPublisher publisher,
-                       RedisStateStore redis) {
+                       RedisStateStore redis, ImageService imageService) {
         this.conversationMapper = conversationMapper;
         this.memberMapper = memberMapper;
         this.messageMapper = messageMapper;
         this.whitelistMapper = whitelistMapper;
+        this.orgGroupMapper = orgGroupMapper;
+        this.stickerMapper = stickerMapper;
         this.ticketMapper = ticketMapper;
         this.userMapper = userMapper;
         this.auth = auth;
@@ -80,6 +99,7 @@ public class ChatService {
         this.properties = properties;
         this.publisher = publisher;
         this.redis = redis;
+        this.imageService = imageService;
     }
 
     /* ---------- 白名单与票据 ---------- */
@@ -91,11 +111,11 @@ public class ChatService {
      */
     public boolean isWhitelisted(String pid) {
         if (pid == null || pid.isBlank()) return false;
+        GameUser user = userMapper.selectById(pid);
+        if (user == null || user.isGuest() || user.isDeactivated()) return false;
         if (whitelistMapper.selectById(pid) != null) return true;
         if (properties.getChat().isRequireWhitelist()) return false;
-        GameUser user = userMapper.selectById(pid);
-        return user != null && !user.isGuest()
-                && user.getPasswordHash() != null && !user.getPasswordHash().isBlank();
+        return user.getPasswordHash() != null && !user.getPasswordHash().isBlank();
     }
 
     private void requireWhitelisted(String pid) {
@@ -185,11 +205,13 @@ public class ChatService {
         long total = 0;
         for (ChatMember member : mine) {
             long lastRead = member.getLastReadMessageId() == null ? 0 : member.getLastReadMessageId();
+            long cleared = member.getClearedBeforeMsgId() == null ? 0 : member.getClearedBeforeMsgId();
+            long floor = Math.max(lastRead, cleared);
             total += messageMapper.selectCount(new LambdaQueryWrapper<ChatMessage>()
                     .eq(ChatMessage::getConversationId, member.getConversationId())
                     .ne(ChatMessage::getSenderPid, pid)
                     .isNull(ChatMessage::getRecalledAt)
-                    .gt(ChatMessage::getId, lastRead));
+                    .gt(ChatMessage::getId, floor));
         }
         return total;
     }
@@ -202,8 +224,8 @@ public class ChatService {
         requireWhitelisted(viewer.pid());
         String pid = (targetPid == null || targetPid.isBlank()) ? viewer.pid() : targetPid.trim();
         GameUser target = userMapper.selectById(pid);
-        if (target == null || target.isGuest()) {
-            throw new BizException("找不到该用户");
+        if (target == null || target.isGuest() || target.isDeactivated()) {
+            throw new BizException(target != null && target.isDeactivated() ? "该用户已注销" : "找不到该用户");
         }
         boolean self = pid.equals(viewer.pid());
         if (!self && restricted() && whitelistMapper.selectById(pid) == null) {
@@ -263,10 +285,17 @@ public class ChatService {
         String compact = u.getPid() == null ? "" : u.getPid().replace("-", "");
         String chatId = compact.isEmpty() ? "" : "WH-" + compact.substring(0, Math.min(8, compact.length())).toUpperCase(Locale.ROOT);
         String hint = self ? maskAccount(u.getUsername()) : null;
+        Long gid = u.getOrgGroupId();
+        String gName = null;
+        if (gid != null) {
+            ChatOrgGroup g = orgGroupMapper.selectById(gid);
+            if (g != null) gName = g.getName();
+            else gid = null;
+        }
         return new ChatViews.UserProfileView(
                 u.getPid(), u.getName(), storage.toInlineUrl(u.getAvatarUrl()),
                 u.getBio(), u.getGender(), u.getRegion(),
-                u.getCreatedAt(), u.getLastSeenAt(), chatId, hint, self);
+                u.getCreatedAt(), u.getLastSeenAt(), chatId, hint, self, gid, gName);
     }
 
     private static String maskAccount(String raw) {
@@ -305,38 +334,365 @@ public class ChatService {
 
     public List<ChatViews.WhitelistView> listWhitelist(String adminToken) {
         requireAdmin(adminToken);
+        Map<Long, ChatOrgGroup> groups = loadOrgGroupMap();
         return whitelistMapper.selectList(null).stream()
                 .map(row -> {
                     GameUser u = userMapper.selectById(row.getUserPid());
-                    if (u == null || u.isGuest()) {
+                    if (u == null || u.isGuest() || u.isDeactivated()) {
                         return new ChatViews.WhitelistView(row.getUserPid(), "已注销", row.getCreatedAt());
                     }
+                    ChatOrgGroup g = u.getOrgGroupId() == null ? null : groups.get(u.getOrgGroupId());
                     return new ChatViews.WhitelistView(u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
-                            u.getBio(), u.getGender(), u.getRegion(), row.getCreatedAt(), u.getLastSeenAt());
+                            u.getBio(), u.getGender(), u.getRegion(), row.getCreatedAt(), u.getLastSeenAt(),
+                            g == null ? null : g.getId(), g == null ? null : g.getName(),
+                            g == null || g.getSortOrder() == null ? Integer.MAX_VALUE : g.getSortOrder());
                 })
                 .toList();
     }
 
-    /** 供 App 按账号或昵称搜索联系人；返回站点注册用户，不暴露游客账号及手机号/邮箱。 */
+    /** 供 App 按账号、昵称、地区或分组名搜索联系人；按管理员分组顺序排序，过滤已注销与游客账号。 */
     public List<ChatViews.WhitelistView> listContacts(SiteAuthService.AuthUser user, String query) {
         requireWhitelisted(user.pid());
-        String q = query == null ? "" : query.trim();
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        List<ChatOrgGroup> orderedGroups = loadOrderedOrgGroups();
+        Map<Long, ChatOrgGroup> groupById = new LinkedHashMap<>();
+        Map<Long, Integer> groupRank = new LinkedHashMap<>();
+        for (int i = 0; i < orderedGroups.size(); i++) {
+            ChatOrgGroup g = orderedGroups.get(i);
+            groupById.put(g.getId(), g);
+            groupRank.put(g.getId(), i);
+        }
+
         LambdaQueryWrapper<GameUser> wrapper = new LambdaQueryWrapper<GameUser>()
                 .eq(GameUser::getIsGuest, 0)
+                .isNull(GameUser::getDeactivatedAt)
                 .isNotNull(GameUser::getPasswordHash)
                 .ne(GameUser::getPasswordHash, "")
-                .orderByAsc(GameUser::getName)
-                .last("LIMIT 200");
-        wrapper.ne(GameUser::getPid, user.pid());
+                .ne(GameUser::getPid, user.pid())
+                .orderByAsc(GameUser::getName);
         if (restricted()) wrapper.inSql(GameUser::getPid, "SELECT user_pid FROM chat_whitelist");
-        if (!q.isEmpty()) {
-            wrapper.and(w -> w.like(GameUser::getUsername, q).or().like(GameUser::getName, q)
-                    .or().like(GameUser::getRegion, q));
-        }
-        return userMapper.selectList(wrapper).stream()
-                .map(u -> new ChatViews.WhitelistView(u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
-                        u.getBio(), u.getGender(), u.getRegion(), u.getCreatedAt(), u.getLastSeenAt()))
+        List<GameUser> all = userMapper.selectList(wrapper);
+
+        return all.stream()
+                .filter(u -> {
+                    if (q.isEmpty()) return true;
+                    ChatOrgGroup g = u.getOrgGroupId() == null ? null : groupById.get(u.getOrgGroupId());
+                    String gName = g == null ? "" : g.getName();
+                    return containsIgnoreCase(u.getName(), q)
+                            || containsIgnoreCase(u.getUsername(), q)
+                            || containsIgnoreCase(u.getRegion(), q)
+                            || containsIgnoreCase(gName, q);
+                })
+                .map(u -> {
+                    ChatOrgGroup g = u.getOrgGroupId() == null ? null : groupById.get(u.getOrgGroupId());
+                    int rank = g == null ? Integer.MAX_VALUE : groupRank.getOrDefault(g.getId(), Integer.MAX_VALUE);
+                    return new ChatViews.WhitelistView(
+                            u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
+                            u.getBio(), u.getGender(), u.getRegion(), u.getCreatedAt(), u.getLastSeenAt(),
+                            g == null ? null : g.getId(), g == null ? null : g.getName(), rank);
+                })
+                .sorted((a, b) -> {
+                    int cmp = Integer.compare(a.groupOrder(), b.groupOrder());
+                    if (cmp != 0) return cmp;
+                    return compareChinese(a.name(), b.name());
+                })
+                .limit(200)
                 .toList();
+    }
+
+    public List<ChatViews.OrgGroupView> listOrgGroupsForUser(SiteAuthService.AuthUser user) {
+        requireWhitelisted(user.pid());
+        return buildOrgGroupViews();
+    }
+
+    /* ---------- 管理端：企业通讯录有序分组 & 员工管理（分组指派 / 注销用户） ---------- */
+
+    public List<ChatViews.OrgGroupView> listOrgGroups(String adminToken) {
+        requireAdmin(adminToken);
+        return buildOrgGroupViews();
+    }
+
+    @Transactional
+    public ChatViews.OrgGroupView createOrgGroup(String adminToken, String rawName) {
+        requireAdmin(adminToken);
+        String name = normalizeGroupName(rawName);
+        if (orgGroupMapper.selectCount(new LambdaQueryWrapper<ChatOrgGroup>()
+                .eq(ChatOrgGroup::getName, name)) > 0) {
+            throw new BizException("分组名称已存在");
+        }
+        List<ChatOrgGroup> existing = loadOrderedOrgGroups();
+        int nextOrder = existing.isEmpty() ? 1 : (existing.get(existing.size() - 1).getSortOrder() == null
+                ? existing.size() + 1 : existing.get(existing.size() - 1).getSortOrder() + 1);
+        ChatOrgGroup row = new ChatOrgGroup();
+        row.setName(name);
+        row.setSortOrder(nextOrder);
+        LocalDateTime now = LocalDateTime.now();
+        row.setCreatedAt(now);
+        row.setUpdatedAt(now);
+        orgGroupMapper.insert(row);
+        publisher.publishEvent(new ChatOrgChangedEvent());
+        return new ChatViews.OrgGroupView(row.getId(), row.getName(), row.getSortOrder(), 0L);
+    }
+
+    @Transactional
+    public ChatViews.OrgGroupView renameOrgGroup(String adminToken, long groupId, String rawName) {
+        requireAdmin(adminToken);
+        ChatOrgGroup existing = orgGroupMapper.selectById(groupId);
+        if (existing == null) throw new BizException("找不到该分组");
+        String name = normalizeGroupName(rawName);
+        if (orgGroupMapper.selectCount(new LambdaQueryWrapper<ChatOrgGroup>()
+                .eq(ChatOrgGroup::getName, name)
+                .ne(ChatOrgGroup::getId, groupId)) > 0) {
+            throw new BizException("分组名称已存在");
+        }
+        existing.setName(name);
+        existing.setUpdatedAt(LocalDateTime.now());
+        orgGroupMapper.updateById(existing);
+        publisher.publishEvent(new ChatOrgChangedEvent());
+        long members = countActiveUsersInGroup(groupId);
+        return new ChatViews.OrgGroupView(existing.getId(), existing.getName(),
+                existing.getSortOrder() == null ? 0 : existing.getSortOrder(), members);
+    }
+
+    @Transactional
+    public List<ChatViews.OrgGroupView> reorderOrgGroups(String adminToken, List<Long> groupIds) {
+        requireAdmin(adminToken);
+        List<ChatOrgGroup> all = loadOrderedOrgGroups();
+        if (groupIds == null || groupIds.isEmpty()) {
+            return buildOrgGroupViews();
+        }
+        Map<Long, ChatOrgGroup> byId = all.stream()
+                .collect(Collectors.toMap(ChatOrgGroup::getId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
+        List<ChatOrgGroup> ordered = new ArrayList<>();
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Long id : groupIds) {
+            if (id != null && byId.containsKey(id) && seen.add(id)) {
+                ordered.add(byId.get(id));
+            }
+        }
+        for (ChatOrgGroup g : all) {
+            if (seen.add(g.getId())) ordered.add(g);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        for (int i = 0; i < ordered.size(); i++) {
+            ChatOrgGroup g = ordered.get(i);
+            g.setSortOrder(i + 1);
+            g.setUpdatedAt(now);
+            orgGroupMapper.updateById(g);
+        }
+        publisher.publishEvent(new ChatOrgChangedEvent());
+        return buildOrgGroupViews();
+    }
+
+    @Transactional
+    public List<ChatViews.OrgGroupView> sortOrgGroupsByInitial(String adminToken) {
+        requireAdmin(adminToken);
+        List<ChatOrgGroup> all = new ArrayList<>(loadOrderedOrgGroups());
+        all.sort((a, b) -> compareChinese(a.getName(), b.getName()));
+        LocalDateTime now = LocalDateTime.now();
+        for (int i = 0; i < all.size(); i++) {
+            ChatOrgGroup g = all.get(i);
+            g.setSortOrder(i + 1);
+            g.setUpdatedAt(now);
+            orgGroupMapper.updateById(g);
+        }
+        publisher.publishEvent(new ChatOrgChangedEvent());
+        return buildOrgGroupViews();
+    }
+
+    @Transactional
+    public void deleteOrgGroup(String adminToken, long groupId) {
+        requireAdmin(adminToken);
+        ChatOrgGroup existing = orgGroupMapper.selectById(groupId);
+        if (existing == null) return;
+        userMapper.update(null, new LambdaUpdateWrapper<GameUser>()
+                .eq(GameUser::getOrgGroupId, groupId)
+                .set(GameUser::getOrgGroupId, null));
+        orgGroupMapper.deleteById(groupId);
+        publisher.publishEvent(new ChatOrgChangedEvent());
+    }
+
+    public List<ChatViews.AdminUserView> listAdminUsers(String adminToken, String query) {
+        requireAdmin(adminToken);
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        List<ChatOrgGroup> orderedGroups = loadOrderedOrgGroups();
+        Map<Long, ChatOrgGroup> groupById = new LinkedHashMap<>();
+        Map<Long, Integer> groupRank = new LinkedHashMap<>();
+        for (int i = 0; i < orderedGroups.size(); i++) {
+            ChatOrgGroup g = orderedGroups.get(i);
+            groupById.put(g.getId(), g);
+            groupRank.put(g.getId(), i);
+        }
+        Set<String> whitePids = whitelistMapper.selectList(null).stream()
+                .map(ChatWhitelist::getUserPid)
+                .collect(Collectors.toSet());
+
+        List<GameUser> users = userMapper.selectList(new LambdaQueryWrapper<GameUser>()
+                .eq(GameUser::getIsGuest, 0)
+                .isNull(GameUser::getDeactivatedAt)
+                .isNotNull(GameUser::getPasswordHash)
+                .ne(GameUser::getPasswordHash, "")
+                .orderByAsc(GameUser::getName));
+
+        return users.stream()
+                .filter(u -> {
+                    if (q.isEmpty()) return true;
+                    ChatOrgGroup g = u.getOrgGroupId() == null ? null : groupById.get(u.getOrgGroupId());
+                    String gName = g == null ? "" : g.getName();
+                    return containsIgnoreCase(u.getName(), q)
+                            || containsIgnoreCase(u.getUsername(), q)
+                            || containsIgnoreCase(chatIdOf(u.getPid()), q)
+                            || containsIgnoreCase(gName, q);
+                })
+                .map(u -> toAdminUserView(u, groupById, groupRank, whitePids.contains(u.getPid())))
+                .sorted((a, b) -> {
+                    int cmp = Integer.compare(a.groupOrder(), b.groupOrder());
+                    if (cmp != 0) return cmp;
+                    return compareChinese(a.name(), b.name());
+                })
+                .toList();
+    }
+
+    @Transactional
+    public ChatViews.AdminUserView assignUserGroup(String adminToken, String pid, Long groupId) {
+        requireAdmin(adminToken);
+        if (pid == null || pid.isBlank()) throw new BizException("缺少员工标识");
+        GameUser user = userMapper.selectById(pid.trim());
+        if (user == null || user.isGuest() || user.isDeactivated()) {
+            throw new BizException("找不到该员工或账号已注销");
+        }
+        if (groupId != null) {
+            ChatOrgGroup g = orgGroupMapper.selectById(groupId);
+            if (g == null) throw new BizException("目标分组不存在");
+        }
+        userMapper.update(null, new LambdaUpdateWrapper<GameUser>()
+                .eq(GameUser::getPid, user.getPid())
+                .set(GameUser::getOrgGroupId, groupId));
+        user.setOrgGroupId(groupId);
+        publisher.publishEvent(new ChatOrgChangedEvent());
+
+        List<ChatOrgGroup> orderedGroups = loadOrderedOrgGroups();
+        Map<Long, ChatOrgGroup> groupById = new LinkedHashMap<>();
+        Map<Long, Integer> groupRank = new LinkedHashMap<>();
+        for (int i = 0; i < orderedGroups.size(); i++) {
+            ChatOrgGroup g = orderedGroups.get(i);
+            groupById.put(g.getId(), g);
+            groupRank.put(g.getId(), i);
+        }
+        boolean wl = whitelistMapper.selectById(user.getPid()) != null;
+        return toAdminUserView(user, groupById, groupRank, wl);
+    }
+
+    /** 管理员注销员工账号：软注销并清空凭据与会话、清除白名单/推送/票据并立即踢下线，保留历史消息上下文。 */
+    @Transactional
+    public void deactivateUser(String adminToken, String pid) {
+        requireAdmin(adminToken);
+        if (pid == null || pid.isBlank()) throw new BizException("缺少员工标识");
+        String targetPid = pid.trim();
+        GameUser user = userMapper.selectById(targetPid);
+        if (user == null || user.isGuest()) {
+            throw new BizException("找不到该员工");
+        }
+        if (!user.isDeactivated()) {
+            userMapper.update(null, new LambdaUpdateWrapper<GameUser>()
+                    .eq(GameUser::getPid, targetPid)
+                    .set(GameUser::getDeactivatedAt, LocalDateTime.now())
+                    .set(GameUser::getPasswordHash, null)
+                    .set(GameUser::getUsername, null)
+                    .set(GameUser::getToken, null)
+                    .set(GameUser::getOrgGroupId, null));
+        }
+        auth.revokeAllSessions(targetPid);
+        whitelistMapper.deleteById(targetPid);
+        ticketMapper.delete(new LambdaQueryWrapper<ChatWsTicket>().eq(ChatWsTicket::getUserPid, targetPid));
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publisher.publishEvent(new Revoked(targetPid));
+                }
+            });
+        } else {
+            publisher.publishEvent(new Revoked(targetPid));
+        }
+        publisher.publishEvent(new ChatOrgChangedEvent());
+    }
+
+    private List<ChatOrgGroup> loadOrderedOrgGroups() {
+        return orgGroupMapper.selectList(new LambdaQueryWrapper<ChatOrgGroup>()
+                .orderByAsc(ChatOrgGroup::getSortOrder)
+                .orderByAsc(ChatOrgGroup::getId));
+    }
+
+    private Map<Long, ChatOrgGroup> loadOrgGroupMap() {
+        Map<Long, ChatOrgGroup> map = new LinkedHashMap<>();
+        for (ChatOrgGroup g : loadOrderedOrgGroups()) {
+            map.put(g.getId(), g);
+        }
+        return map;
+    }
+
+    private List<ChatViews.OrgGroupView> buildOrgGroupViews() {
+        List<ChatOrgGroup> groups = loadOrderedOrgGroups();
+        if (groups.isEmpty()) return List.of();
+        List<GameUser> assigned = userMapper.selectList(new LambdaQueryWrapper<GameUser>()
+                .eq(GameUser::getIsGuest, 0)
+                .isNull(GameUser::getDeactivatedAt)
+                .isNotNull(GameUser::getOrgGroupId));
+        Map<Long, Long> counts = assigned.stream()
+                .collect(Collectors.groupingBy(GameUser::getOrgGroupId, Collectors.counting()));
+        List<ChatViews.OrgGroupView> out = new ArrayList<>(groups.size());
+        for (int i = 0; i < groups.size(); i++) {
+            ChatOrgGroup g = groups.get(i);
+            out.add(new ChatViews.OrgGroupView(
+                    g.getId(), g.getName(),
+                    g.getSortOrder() == null ? (i + 1) : g.getSortOrder(),
+                    counts.getOrDefault(g.getId(), 0L)));
+        }
+        return out;
+    }
+
+    private long countActiveUsersInGroup(long groupId) {
+        return userMapper.selectCount(new LambdaQueryWrapper<GameUser>()
+                .eq(GameUser::getIsGuest, 0)
+                .isNull(GameUser::getDeactivatedAt)
+                .eq(GameUser::getOrgGroupId, groupId));
+    }
+
+    private static String normalizeGroupName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.isEmpty() || name.length() > 40 || name.chars().anyMatch(Character::isISOControl)) {
+            throw new BizException("分组名称需 1–40 字且不能包含控制字符");
+        }
+        return name;
+    }
+
+    private static int compareChinese(String a, String b) {
+        String sa = a == null ? "" : a.trim();
+        String sb = b == null ? "" : b.trim();
+        Collator collator = Collator.getInstance(Locale.CHINA);
+        int cmp = collator.compare(sa, sb);
+        return cmp != 0 ? cmp : sa.compareToIgnoreCase(sb);
+    }
+
+    private static boolean containsIgnoreCase(String value, String lowerQuery) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(lowerQuery);
+    }
+
+    private static String chatIdOf(String pid) {
+        String compact = pid == null ? "" : pid.replace("-", "");
+        return compact.isEmpty() ? "" : "WH-" + compact.substring(0, Math.min(8, compact.length())).toUpperCase(Locale.ROOT);
+    }
+
+    private ChatViews.AdminUserView toAdminUserView(GameUser u, Map<Long, ChatOrgGroup> groupById,
+                                                    Map<Long, Integer> groupRank, boolean whitelisted) {
+        ChatOrgGroup g = u.getOrgGroupId() == null ? null : groupById.get(u.getOrgGroupId());
+        int rank = g == null ? Integer.MAX_VALUE : groupRank.getOrDefault(g.getId(), Integer.MAX_VALUE);
+        return new ChatViews.AdminUserView(
+                u.getPid(), u.getName(), storage.toInlineAvatarThumb(u.getAvatarUrl()),
+                chatIdOf(u.getPid()), maskAccount(u.getUsername()),
+                g == null ? null : g.getId(), g == null ? null : g.getName(), rank,
+                whitelisted, u.getCreatedAt(), u.getLastSeenAt());
     }
 
     /* ---------- 会话 ---------- */
@@ -353,12 +709,428 @@ public class ChatService {
                 .map(c -> conversationView(c, user.pid(), myByConv.get(c.getId())))
                 .collect(Collectors.toCollection(ArrayList::new));
         views.sort((a, b) -> {
+            int pinCmp = Boolean.compare(b.pinned(), a.pinned());
+            if (pinCmp != 0) return pinCmp;
             if (a.lastMessageAt() == null && b.lastMessageAt() == null) return Long.compare(b.id(), a.id());
             if (a.lastMessageAt() == null) return 1;
             if (b.lastMessageAt() == null) return -1;
             return b.lastMessageAt().compareTo(a.lastMessageAt());
         });
         return views;
+    }
+
+    public ChatViews.ConversationView getConversation(SiteAuthService.AuthUser user, long conversationId) {
+        requireWhitelisted(user.pid());
+        ChatMember member = findMember(conversationId, user.pid());
+        if (member == null) throw new BizException("你不在该会话中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) throw new BizException("会话不存在");
+        return conversationView(conv, user.pid(), member);
+    }
+
+    @Transactional
+    public ChatViews.ConversationView updateGroup(SiteAuthService.AuthUser user, long conversationId,
+                                                  ChatViews.UpdateGroupRequest request) {
+        requireWhitelisted(user.pid());
+        if (request == null) throw new BizException("请提供要修改的群信息");
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该群聊中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null || !"group".equals(conv.getType())) throw new BizException("仅支持修改群聊信息");
+
+        String actorName = displayMemberName(me, user.nickname());
+        boolean changed = false;
+        LocalDateTime now = LocalDateTime.now();
+
+        if (request.name() != null) {
+            String nextName = request.name().trim();
+            if (nextName.isEmpty() || nextName.length() > 80 || nextName.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("群聊名称需 1–80 字且不能包含控制字符");
+            }
+            if (!nextName.equals(conv.getName())) {
+                conv.setName(nextName);
+                conv.setUpdatedAt(now);
+                conversationMapper.updateById(conv);
+                insertSystemMessage(user, conv, actorName + " 修改群名为「" + nextName + "」");
+                changed = true;
+            }
+        }
+
+        if (request.announcement() != null) {
+            String nextAnn = request.announcement().trim();
+            if (nextAnn.length() > 500) {
+                throw new BizException("群公告不能超过 500 字");
+            }
+            String prevAnn = conv.getAnnouncement() == null ? "" : conv.getAnnouncement().trim();
+            if (!nextAnn.equals(prevAnn)) {
+                conversationMapper.update(null, new LambdaUpdateWrapper<ChatConversation>()
+                        .eq(ChatConversation::getId, conversationId)
+                        .set(ChatConversation::getAnnouncement, nextAnn.isEmpty() ? null : nextAnn)
+                        .set(ChatConversation::getAnnouncementAt, nextAnn.isEmpty() ? null : now)
+                        .set(ChatConversation::getAnnouncementBy, nextAnn.isEmpty() ? null : actorName)
+                        .set(ChatConversation::getUpdatedAt, now));
+                conv.setAnnouncement(nextAnn.isEmpty() ? null : nextAnn);
+                conv.setAnnouncementAt(nextAnn.isEmpty() ? null : now);
+                conv.setAnnouncementBy(nextAnn.isEmpty() ? null : actorName);
+                if (!nextAnn.isEmpty()) {
+                    insertSystemMessage(user, conv, "【群公告】" + actorName + "：" + nextAnn);
+                } else {
+                    insertSystemMessage(user, conv, actorName + " 清空了群公告");
+                }
+                changed = true;
+            }
+        }
+
+        if (request.inviteConfirm() != null) {
+            if (!isGroupOwner(conv, me)) {
+                throw new BizException("仅群主可修改进群确认设置");
+            }
+            int flag = Boolean.TRUE.equals(request.inviteConfirm()) ? 1 : 0;
+            if (!Objects.equals(conv.getInviteConfirm(), flag)) {
+                conversationMapper.update(null, new LambdaUpdateWrapper<ChatConversation>()
+                        .eq(ChatConversation::getId, conversationId)
+                        .set(ChatConversation::getInviteConfirm, flag)
+                        .set(ChatConversation::getUpdatedAt, now));
+                conv.setInviteConfirm(flag);
+                insertSystemMessage(user, conv, flag == 1 ? actorName + " 开启了「进群需要群主确认」"
+                        : actorName + " 关闭了「进群需要群主确认」");
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            broadcastConversationUpdated(conversationId, memberPidSet(conversationId), "group_updated");
+        }
+        ChatConversation fresh = conversationMapper.selectById(conversationId);
+        return conversationView(fresh == null ? conv : fresh, user.pid(), findMember(conversationId, user.pid()));
+    }
+
+    @Transactional
+    public ChatViews.ConversationView updateMemberPreferences(SiteAuthService.AuthUser user, long conversationId,
+                                                              ChatViews.UpdateMemberPrefsRequest request) {
+        requireWhitelisted(user.pid());
+        if (request == null) throw new BizException("请提供要更新的设置");
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该会话中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) throw new BizException("会话不存在");
+
+        LambdaUpdateWrapper<ChatMember> update = new LambdaUpdateWrapper<ChatMember>()
+                .eq(ChatMember::getId, me.getId());
+        boolean changed = false;
+        boolean groupNickChanged = false;
+
+        if (request.nicknameInGroup() != null) {
+            String nick = request.nicknameInGroup().trim();
+            if (nick.length() > 32 || nick.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("本群昵称不能超过 32 字且不能包含控制字符");
+            }
+            update.set(ChatMember::getNicknameInGroup, nick.isEmpty() ? null : nick);
+            changed = true;
+            groupNickChanged = true;
+        }
+        if (request.remark() != null) {
+            String remark = request.remark().trim();
+            if (remark.length() > 60 || remark.chars().anyMatch(Character::isISOControl)) {
+                throw new BizException("备注不能超过 60 字且不能包含控制字符");
+            }
+            update.set(ChatMember::getRemark, remark.isEmpty() ? null : remark);
+            changed = true;
+        }
+        if (request.muted() != null) {
+            update.set(ChatMember::getMuted, Boolean.TRUE.equals(request.muted()) ? 1 : 0);
+            changed = true;
+        }
+        if (request.pinned() != null) {
+            update.set(ChatMember::getPinned, Boolean.TRUE.equals(request.pinned()) ? 1 : 0);
+            changed = true;
+        }
+        if (request.savedToContacts() != null) {
+            update.set(ChatMember::getSavedToContacts, Boolean.TRUE.equals(request.savedToContacts()) ? 1 : 0);
+            changed = true;
+        }
+        if (request.showMemberNicknames() != null) {
+            update.set(ChatMember::getShowMemberNicknames, Boolean.TRUE.equals(request.showMemberNicknames()) ? 1 : 0);
+            changed = true;
+        }
+        if (changed) {
+            memberMapper.update(null, update);
+            Set<String> targets = groupNickChanged ? memberPidSet(conversationId) : Set.of(user.pid());
+            broadcastConversationUpdated(conversationId, targets, "prefs_updated");
+        }
+        return conversationView(conv, user.pid(), findMember(conversationId, user.pid()));
+    }
+
+    @Transactional
+    public ChatViews.ConversationView addGroupMembers(SiteAuthService.AuthUser user, long conversationId,
+                                                      List<String> rawPids) {
+        requireWhitelisted(user.pid());
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该群聊中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null || !"group".equals(conv.getType())) throw new BizException("仅群聊支持添加成员");
+        if (conv.isInviteConfirmEnabled() && !isGroupOwner(conv, me)) {
+            throw new BizException("已开启「进群需要群主确认」，请联系群主添加成员");
+        }
+        List<String> incoming = rawPids == null ? List.of()
+                : rawPids.stream().filter(p -> p != null && !p.isBlank()).map(String::trim).distinct().toList();
+        if (incoming.isEmpty()) throw new BizException("请选择要添加的成员");
+
+        List<ChatMember> existingMembers = memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getConversationId, conversationId));
+        Set<String> existingPids = existingMembers.stream().map(ChatMember::getUserPid).collect(Collectors.toSet());
+        List<String> toAdd = incoming.stream().filter(p -> !existingPids.contains(p)).toList();
+        if (toAdd.isEmpty()) {
+            return conversationView(conv, user.pid(), me);
+        }
+        if (existingMembers.size() + toAdd.size() > properties.getChat().getMaxMembers()) {
+            throw new BizException("群成员数量超出上限");
+        }
+        List<String> addedNames = new ArrayList<>();
+        for (String pid : toAdd) {
+            requireWhitelisted(pid);
+            SiteAuthService.AuthUser u = auth.userByPid(pid);
+            if (u == null) throw new BizException("成员账号不存在");
+            addedNames.add(u.nickname());
+        }
+        long latestId = latestMessageId(conversationId);
+        for (String pid : toAdd) {
+            insertMember(conversationId, pid, "member", latestId);
+        }
+        String actorName = displayMemberName(me, user.nickname());
+        insertSystemMessage(user, conv, actorName + " 邀请 " + String.join("、", addedNames) + " 加入群聊");
+        broadcastConversationUpdated(conversationId, memberPidSet(conversationId), "members_added");
+        ChatConversation fresh = conversationMapper.selectById(conversationId);
+        return conversationView(fresh == null ? conv : fresh, user.pid(), findMember(conversationId, user.pid()));
+    }
+
+    @Transactional
+    public ChatViews.ConversationView removeGroupMember(SiteAuthService.AuthUser user, long conversationId,
+                                                        String targetPid) {
+        requireWhitelisted(user.pid());
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该群聊中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null || !"group".equals(conv.getType())) throw new BizException("仅群聊支持移出成员");
+        if (!isGroupOwner(conv, me)) throw new BizException("仅群主可移出群成员");
+        if (targetPid == null || targetPid.isBlank()) throw new BizException("缺少成员标识");
+        if (user.pid().equals(targetPid)) throw new BizException("不能移出自己，请使用退出群聊");
+
+        ChatMember target = findMember(conversationId, targetPid);
+        if (target == null) throw new BizException("该成员不在群聊中");
+        SiteAuthService.AuthUser targetUser = auth.userByPid(targetPid);
+        String targetName = displayMemberName(target, targetUser == null ? "成员" : targetUser.nickname());
+
+        Set<String> notifyPids = memberPidSet(conversationId);
+        memberMapper.deleteById(target.getId());
+        String actorName = displayMemberName(me, user.nickname());
+        insertSystemMessage(user, conv, actorName + " 将 " + targetName + " 移出了群聊");
+        broadcastConversationUpdated(conversationId, notifyPids, "member_removed");
+        ChatConversation fresh = conversationMapper.selectById(conversationId);
+        return conversationView(fresh == null ? conv : fresh, user.pid(), findMember(conversationId, user.pid()));
+    }
+
+    @Transactional
+    public ChatViews.ConversationView clearConversationHistory(SiteAuthService.AuthUser user, long conversationId) {
+        requireWhitelisted(user.pid());
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该会话中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) throw new BizException("会话不存在");
+        long latestId = latestMessageId(conversationId);
+        long prevCleared = me.getClearedBeforeMsgId() == null ? 0L : me.getClearedBeforeMsgId();
+        long prevRead = me.getLastReadMessageId() == null ? 0L : me.getLastReadMessageId();
+        long nextCleared = Math.max(prevCleared, latestId);
+        long nextRead = Math.max(prevRead, latestId);
+        memberMapper.update(null, new LambdaUpdateWrapper<ChatMember>()
+                .eq(ChatMember::getId, me.getId())
+                .set(ChatMember::getClearedBeforeMsgId, nextCleared)
+                .set(ChatMember::getLastReadMessageId, nextRead));
+        return conversationView(conv, user.pid(), findMember(conversationId, user.pid()));
+    }
+
+    @Transactional
+    public void leaveGroup(SiteAuthService.AuthUser user, long conversationId) {
+        requireWhitelisted(user.pid());
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该群聊中");
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null || !"group".equals(conv.getType())) throw new BizException("仅群聊支持退出");
+
+        String actorName = displayMemberName(me, user.nickname());
+        boolean wasOwner = isGroupOwner(conv, me);
+        Set<String> allBefore = memberPidSet(conversationId);
+        memberMapper.deleteById(me.getId());
+
+        List<ChatMember> remaining = memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getConversationId, conversationId)
+                .orderByAsc(ChatMember::getJoinedAt)
+                .orderByAsc(ChatMember::getId));
+        if (remaining.isEmpty()) {
+            messageMapper.delete(new LambdaQueryWrapper<ChatMessage>()
+                    .eq(ChatMessage::getConversationId, conversationId));
+            conversationMapper.deleteById(conversationId);
+            broadcastConversationUpdated(conversationId, allBefore, "group_left");
+            return;
+        }
+        if (wasOwner) {
+            ChatMember nextOwner = remaining.get(0);
+            memberMapper.update(null, new LambdaUpdateWrapper<ChatMember>()
+                    .eq(ChatMember::getId, nextOwner.getId())
+                    .set(ChatMember::getRole, "owner"));
+            conversationMapper.update(null, new LambdaUpdateWrapper<ChatConversation>()
+                    .eq(ChatConversation::getId, conversationId)
+                    .set(ChatConversation::getOwnerPid, nextOwner.getUserPid())
+                    .set(ChatConversation::getUpdatedAt, LocalDateTime.now()));
+            conv.setOwnerPid(nextOwner.getUserPid());
+        }
+        insertSystemMessage(user, conv, actorName + " 退出了群聊");
+        broadcastConversationUpdated(conversationId, allBefore, "group_left");
+    }
+
+    /* ---------- 自定义表情包 ---------- */
+
+    public List<ChatViews.StickerView> listStickers(SiteAuthService.AuthUser user) {
+        requireWhitelisted(user.pid());
+        return stickerMapper.selectList(new LambdaQueryWrapper<ChatSticker>()
+                .eq(ChatSticker::getUserPid, user.pid())
+                .orderByDesc(ChatSticker::getId))
+                .stream()
+                .map(s -> new ChatViews.StickerView(
+                        s.getId(), s.getName(), storage.toInlineUrl(s.getImageUrl()), s.getCreatedAt()))
+                .toList();
+    }
+
+    @Transactional
+    public ChatViews.StickerView uploadSticker(SiteAuthService.AuthUser user, MultipartFile file, String rawName) {
+        requireWhitelisted(user.pid());
+        long count = stickerMapper.selectCount(new LambdaQueryWrapper<ChatSticker>()
+                .eq(ChatSticker::getUserPid, user.pid()));
+        if (count >= MAX_STICKERS_PER_USER) {
+            throw new BizException("自定义表情包数量已达上限（" + MAX_STICKERS_PER_USER + " 个）");
+        }
+        String url = storage.toInlineUrl(storage.uploadChatImage(file));
+        String name = normalizeStickerName(rawName, file == null ? null : file.getOriginalFilename());
+        ChatSticker row = new ChatSticker();
+        row.setUserPid(user.pid());
+        row.setName(name);
+        row.setImageUrl(url);
+        row.setCreatedAt(LocalDateTime.now());
+        stickerMapper.insert(row);
+        return new ChatViews.StickerView(row.getId(), row.getName(), storage.toInlineUrl(row.getImageUrl()), row.getCreatedAt());
+    }
+
+    @Transactional
+    public ChatViews.StickerView saveStickerFromUrl(SiteAuthService.AuthUser user, String rawUrl, String rawName) {
+        requireWhitelisted(user.pid());
+        String trimmed = rawUrl == null ? "" : rawUrl.trim();
+        if (trimmed.isEmpty() || !storage.isManagedChatImageUrl(trimmed)) {
+            throw new BizException("仅支持收藏本站聊天图片作为表情包");
+        }
+        String inline = storage.toInlineUrl(trimmed);
+        ChatSticker existing = stickerMapper.selectOne(new LambdaQueryWrapper<ChatSticker>()
+                .eq(ChatSticker::getUserPid, user.pid())
+                .eq(ChatSticker::getImageUrl, inline)
+                .last("LIMIT 1"));
+        if (existing != null) {
+            return new ChatViews.StickerView(existing.getId(), existing.getName(),
+                    storage.toInlineUrl(existing.getImageUrl()), existing.getCreatedAt());
+        }
+        long count = stickerMapper.selectCount(new LambdaQueryWrapper<ChatSticker>()
+                .eq(ChatSticker::getUserPid, user.pid()));
+        if (count >= MAX_STICKERS_PER_USER) {
+            throw new BizException("自定义表情包数量已达上限（" + MAX_STICKERS_PER_USER + " 个）");
+        }
+        ChatSticker row = new ChatSticker();
+        row.setUserPid(user.pid());
+        row.setName(normalizeStickerName(rawName, null));
+        row.setImageUrl(inline);
+        row.setCreatedAt(LocalDateTime.now());
+        stickerMapper.insert(row);
+        return new ChatViews.StickerView(row.getId(), row.getName(), storage.toInlineUrl(row.getImageUrl()), row.getCreatedAt());
+    }
+
+    @Transactional
+    public void deleteSticker(SiteAuthService.AuthUser user, long stickerId) {
+        requireWhitelisted(user.pid());
+        ChatSticker existing = stickerMapper.selectById(stickerId);
+        if (existing == null || !user.pid().equals(existing.getUserPid())) {
+            throw new BizException("找不到该表情包");
+        }
+        stickerMapper.deleteById(stickerId);
+    }
+
+    private static String normalizeStickerName(String rawName, String originalFilename) {
+        String candidate = rawName == null ? "" : rawName.trim();
+        if (candidate.isEmpty() && originalFilename != null) {
+            String base = originalFilename.replace('\\', '/');
+            base = base.substring(base.lastIndexOf('/') + 1);
+            int dot = base.lastIndexOf('.');
+            if (dot > 0) base = base.substring(0, dot);
+            candidate = base.trim();
+        }
+        candidate = candidate.replaceAll("\\p{Cntrl}", "");
+        if (candidate.length() > 60) candidate = candidate.substring(0, 60);
+        return candidate.isEmpty() ? null : candidate;
+    }
+
+    private boolean isGroupOwner(ChatConversation conv, ChatMember member) {
+        return member != null && ("owner".equals(member.getRole()) || Objects.equals(conv.getOwnerPid(), member.getUserPid()));
+    }
+
+    private static String displayMemberName(ChatMember member, String fallback) {
+        if (member != null && member.getNicknameInGroup() != null && !member.getNicknameInGroup().isBlank()) {
+            return member.getNicknameInGroup().trim();
+        }
+        return fallback == null ? "" : fallback;
+    }
+
+    private long latestMessageId(long conversationId) {
+        ChatMessage latest = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
+                .eq(ChatMessage::getConversationId, conversationId)
+                .orderByDesc(ChatMessage::getId)
+                .last("LIMIT 1"));
+        return latest == null || latest.getId() == null ? 0L : latest.getId();
+    }
+
+    private Set<String> memberPidSet(long conversationId) {
+        return new LinkedHashSet<>(memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
+                .eq(ChatMember::getConversationId, conversationId)).stream()
+                .map(ChatMember::getUserPid).toList());
+    }
+
+    private void broadcastConversationUpdated(long conversationId, Set<String> pids, String reason) {
+        if (pids == null || pids.isEmpty()) return;
+        publisher.publishEvent(new ChatConversationUpdatedEvent(conversationId, pids, reason));
+    }
+
+    private void insertSystemMessage(SiteAuthService.AuthUser actor, ChatConversation conv, String text) {
+        String content = text == null ? "" : text.trim();
+        if (content.isEmpty()) return;
+        if (content.length() > 500) content = content.substring(0, 499) + "…";
+        ChatMessage message = new ChatMessage();
+        message.setConversationId(conv.getId());
+        message.setSenderPid(actor.pid());
+        message.setSenderName(actor.nickname());
+        message.setSenderAvatar(actor.avatarUrl());
+        message.setKind("system");
+        message.setContent(content);
+        message.setClientMsgId("sys-" + UUID.randomUUID().toString().replace("-", ""));
+        LocalDateTime now = LocalDateTime.now();
+        message.setCreatedAt(now);
+        messageMapper.insert(message);
+
+        String preview = content.length() > 200 ? content.substring(0, 199) + "…" : content;
+        conversationMapper.update(null, new LambdaUpdateWrapper<ChatConversation>()
+                .eq(ChatConversation::getId, conv.getId())
+                .set(ChatConversation::getLastMessage, preview)
+                .set(ChatConversation::getLastMessageAt, now)
+                .set(ChatConversation::getUpdatedAt, now));
+        conv.setLastMessage(preview);
+        conv.setLastMessageAt(now);
+
+        ChatViews.MessageView view = toView(message, Map.of(), Map.of(), Map.of());
+        publisher.publishEvent(new ChatMessageCreatedEvent(view, memberPidSet(conv.getId())));
     }
 
     @Transactional
@@ -424,11 +1196,20 @@ public class ChatService {
     }
 
     private void insertMember(Long conversationId, String pid, String role) {
+        insertMember(conversationId, pid, role, 0L);
+    }
+
+    private void insertMember(Long conversationId, String pid, String role, long initialReadId) {
         ChatMember member = new ChatMember();
         member.setConversationId(conversationId);
         member.setUserPid(pid);
         member.setRole(role);
-        member.setLastReadMessageId(0L);
+        member.setMuted(0);
+        member.setPinned(0);
+        member.setSavedToContacts(0);
+        member.setShowMemberNicknames(1);
+        member.setClearedBeforeMsgId(0L);
+        member.setLastReadMessageId(initialReadId);
         member.setJoinedAt(LocalDateTime.now());
         memberMapper.insert(member);
     }
@@ -443,16 +1224,22 @@ public class ChatService {
     private ChatViews.ConversationView conversationView(ChatConversation conversation, String viewerPid,
                                                          ChatMember viewerMember) {
         List<ChatMember> members = memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
-                .eq(ChatMember::getConversationId, conversation.getId()));
+                .eq(ChatMember::getConversationId, conversation.getId())
+                .orderByAsc(ChatMember::getJoinedAt)
+                .orderByAsc(ChatMember::getId));
         List<ChatViews.MemberView> memberViews = new ArrayList<>();
         for (ChatMember member : members) {
             SiteAuthService.AuthUser u = auth.userByPid(member.getUserPid());
             if (u != null) {
                 long readId = member.getLastReadMessageId() == null ? 0L : member.getLastReadMessageId();
+                String gNick = (member.getNicknameInGroup() == null || member.getNicknameInGroup().isBlank())
+                        ? null : member.getNicknameInGroup().trim();
                 memberViews.add(new ChatViews.MemberView(u.pid(), u.nickname(),
-                        storage.toInlineAvatarThumb(u.avatarUrl()), member.getRole(), readId));
+                        storage.toInlineAvatarThumb(u.avatarUrl()), member.getRole(), readId, gNick));
             }
         }
+        String remark = (viewerMember == null || viewerMember.getRemark() == null || viewerMember.getRemark().isBlank())
+                ? null : viewerMember.getRemark().trim();
         String displayName = conversation.getName();
         String avatarUrl = null;
         if ("single".equals(conversation.getType())) {
@@ -463,18 +1250,45 @@ public class ChatService {
                 avatarUrl = other.avatarUrl();
             }
         }
+        if (remark != null) {
+            displayName = remark;
+        }
         long unread = 0;
+        String lastMessage = conversation.getLastMessage();
+        LocalDateTime lastMessageAt = conversation.getLastMessageAt();
         if (viewerMember != null) {
-            long lastRead = viewerMember.getLastReadMessageId() == null ? 0 : viewerMember.getLastReadMessageId();
+            long lastRead = viewerMember.getLastReadMessageId() == null ? 0L : viewerMember.getLastReadMessageId();
+            long cleared = viewerMember.getClearedBeforeMsgId() == null ? 0L : viewerMember.getClearedBeforeMsgId();
+            long floor = Math.max(lastRead, cleared);
             unread = messageMapper.selectCount(new LambdaQueryWrapper<ChatMessage>()
                     .eq(ChatMessage::getConversationId, conversation.getId())
                     .ne(ChatMessage::getSenderPid, viewerPid)
                     .isNull(ChatMessage::getRecalledAt)
-                    .gt(ChatMessage::getId, lastRead));
+                    .gt(ChatMessage::getId, floor));
+            if (cleared > 0) {
+                ChatMessage visibleLatest = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
+                        .eq(ChatMessage::getConversationId, conversation.getId())
+                        .gt(ChatMessage::getId, cleared)
+                        .orderByDesc(ChatMessage::getId)
+                        .last("LIMIT 1"));
+                if (visibleLatest == null) {
+                    lastMessage = null;
+                }
+            }
         }
-        return new ChatViews.ConversationView(conversation.getId(), conversation.getType(), conversation.getName(),
-                displayName, avatarUrl, conversation.getLastMessage(), conversation.getLastMessageAt(),
-                unread, memberViews);
+        String myRole = viewerMember == null || viewerMember.getRole() == null ? "member" : viewerMember.getRole();
+        String myNickInGroup = (viewerMember == null || viewerMember.getNicknameInGroup() == null
+                || viewerMember.getNicknameInGroup().isBlank()) ? null : viewerMember.getNicknameInGroup().trim();
+        return new ChatViews.ConversationView(
+                conversation.getId(), conversation.getType(), conversation.getName(),
+                displayName, avatarUrl, lastMessage, lastMessageAt, unread, memberViews,
+                conversation.getOwnerPid(), conversation.getAnnouncement(),
+                conversation.getAnnouncementAt(), conversation.getAnnouncementBy(),
+                conversation.isInviteConfirmEnabled(), myRole, myNickInGroup, remark,
+                viewerMember != null && viewerMember.mutedFlag(),
+                viewerMember != null && viewerMember.pinnedFlag(),
+                viewerMember != null && viewerMember.savedToContactsFlag(),
+                viewerMember == null || viewerMember.showMemberNicknamesFlag());
     }
 
     private static String pairKey(String a, String b) {
@@ -487,13 +1301,16 @@ public class ChatService {
                                                Long beforeId, Integer size) {
         requireWhitelisted(user.pid());
         if (conversationId == null) throw new BizException("缺少会话 ID");
-        if (findMember(conversationId, user.pid()) == null) throw new BizException("你不在该会话中");
+        ChatMember me = findMember(conversationId, user.pid());
+        if (me == null) throw new BizException("你不在该会话中");
+        long clearedBefore = me.getClearedBeforeMsgId() == null ? 0L : me.getClearedBeforeMsgId();
         int limit = size == null ? properties.getChat().getHistoryLimit() : Math.max(1, Math.min(size, 100));
         LambdaQueryWrapper<ChatMessage> query = new LambdaQueryWrapper<ChatMessage>()
                 .eq(ChatMessage::getConversationId, conversationId)
                 .orderByDesc(ChatMessage::getId)
                 .last("LIMIT " + (limit + 1));
         if (beforeId != null && beforeId > 0) query.lt(ChatMessage::getId, beforeId);
+        if (clearedBefore > 0) query.gt(ChatMessage::getId, clearedBefore);
         List<ChatMessage> rows = messageMapper.selectList(query);
         boolean hasMore = rows.size() > limit;
         if (hasMore) rows = new ArrayList<>(rows.subList(0, limit));
@@ -508,12 +1325,20 @@ public class ChatService {
                     .collect(Collectors.toMap(GameUser::getPid, GameUser::getAvatarUrl, (a, b) -> a));
         Map<Long, ChatMessage> replyMap = loadReplyMap(rows);
         Map<String, Long> readCursors = new LinkedHashMap<>();
+        Map<String, String> groupNickMap = new LinkedHashMap<>();
+        ChatConversation conv = conversationMapper.selectById(conversationId);
+        boolean isGroup = conv != null && "group".equals(conv.getType());
         for (ChatMember m : memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
                 .eq(ChatMember::getConversationId, conversationId))) {
             readCursors.put(m.getUserPid(), m.getLastReadMessageId() == null ? 0L : m.getLastReadMessageId());
+            if (isGroup && m.getNicknameInGroup() != null && !m.getNicknameInGroup().isBlank()) {
+                groupNickMap.put(m.getUserPid(), m.getNicknameInGroup().trim());
+            }
         }
+        Map<String, ImageViews.ImageAssetSummary> imageSummaries = imageService.summarizeBatch(
+                rows.stream().map(ChatMessage::getImageAssetId).filter(Objects::nonNull).toList());
         return new ChatViews.MessagePage(
-                rows.stream().map(m -> toView(m, liveAvatars, replyMap)).toList(),
+                rows.stream().map(m -> toView(m, liveAvatars, replyMap, groupNickMap, imageSummaries)).toList(),
                 hasMore,
                 readCursors);
     }
@@ -527,21 +1352,39 @@ public class ChatService {
         String kind = request.kind() == null ? "" : request.kind().trim().toLowerCase(Locale.ROOT);
         String content = request.content() == null ? "" : request.content().trim();
         String imageUrl = request.imageUrl() == null ? "" : request.imageUrl().trim();
+        String imageAssetId = request.imageAssetId() == null ? null : request.imageAssetId().trim();
+        if (imageAssetId != null && imageAssetId.isEmpty()) imageAssetId = null;
         String clientMsgId = request.clientMsgId() == null ? "" : request.clientMsgId().trim();
         if (clientMsgId.isEmpty()) throw new BizException("缺少客户端消息 ID");
 
         if ("text".equals(kind)) {
             if (content.isEmpty()) throw new BizException("消息内容不能为空");
         } else if ("image".equals(kind)) {
+            if (imageAssetId != null) {
+                ImageAsset asset = imageService.requireReadyForReference(user.pid(), imageAssetId);
+                imageAssetId = asset.getId();
+                imageUrl = "/api/images/" + asset.getId() + "/preview";
+            } else if (imageUrl.isEmpty() || !storage.isManagedChatImageUrl(imageUrl)) {
+                throw new BizException("图片地址不合法");
+            }
+            content = content.length() > 200 ? content.substring(0, 200) : content;
+        } else if ("sticker".equals(kind)) {
+            imageAssetId = null;
             if (imageUrl.isEmpty() || !storage.isManagedChatImageUrl(imageUrl)) {
                 throw new BizException("图片地址不合法");
             }
             content = content.length() > 200 ? content.substring(0, 200) : content;
+        } else if ("video".equals(kind)) {
+            imageAssetId = null;
+            if (imageUrl.isEmpty() || !storage.isManagedChatMediaUrl(imageUrl)) {
+                throw new BizException("视频地址不合法");
+            }
+            content = content.length() > 60 ? content.substring(0, 60) : content;
         } else {
             throw new BizException("不支持的消息类型");
         }
 
-        return persist(user, request.conversationId(), clientMsgId, kind, content, imageUrl, null, request.replyToId());
+        return persist(user, request.conversationId(), clientMsgId, kind, content, imageUrl, imageAssetId, null, request.replyToId());
     }
 
     @Transactional
@@ -563,7 +1406,7 @@ public class ChatService {
         if (name.isBlank() || name.length() > 180 || name.equals(".") || name.equals("..")
                 || name.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                         || "<>:\"|?*".indexOf(c) >= 0)) throw new BizException("文件名不合法或过长");
-        return persist(user, conversationId, clientId.trim(), "file", name, null, file, replyToId);
+        return persist(user, conversationId, clientId.trim(), "file", name, null, null, file, replyToId);
     }
 
     private Path filePath(long id) {
@@ -612,6 +1455,9 @@ public class ChatService {
         if (msg == null || findMember(msg.getConversationId(), user.pid()) == null) {
             throw new BizException("消息不存在或无权操作");
         }
+        if ("system".equals(msg.getKind())) {
+            throw new BizException("系统通知消息不支持撤回");
+        }
         if (!user.pid().equals(msg.getSenderPid())) {
             throw new BizException("只能撤回自己发送的消息");
         }
@@ -623,14 +1469,22 @@ public class ChatService {
             throw new BizException("发送超过 2 分钟的消息无法撤回");
         }
 
+        String prevImageAssetId = msg.getImageAssetId();
         messageMapper.update(null, new LambdaUpdateWrapper<ChatMessage>()
                 .eq(ChatMessage::getId, msg.getId())
                 .set(ChatMessage::getRecalledAt, now)
                 .set(ChatMessage::getContent, "")
-                .set(ChatMessage::getImageUrl, null));
+                .set(ChatMessage::getImageUrl, null)
+                .set(ChatMessage::getImageAssetId, null));
         msg.setRecalledAt(now);
         msg.setContent("");
         msg.setImageUrl(null);
+        msg.setImageAssetId(null);
+
+        if (prevImageAssetId != null && !prevImageAssetId.isBlank()) {
+            imageService.softDeleteReference(prevImageAssetId, ImageReference.REF_CHAT_MESSAGE, String.valueOf(msg.getId()));
+            imageService.softDeleteAssetIfUnreferenced(prevImageAssetId);
+        }
 
         if ("file".equals(msg.getKind())) {
             Path path = filePath(msg.getId());
@@ -664,8 +1518,8 @@ public class ChatService {
     }
 
     private ChatViews.MessageView persist(SiteAuthService.AuthUser user, Long convId, String clientMsgId,
-                                          String kind, String content, String imageUrl, MultipartFile file,
-                                          Long replyToId) {
+                                          String kind, String content, String imageUrl, String imageAssetId,
+                                          MultipartFile file, Long replyToId) {
         ChatMessage existing = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
                 .eq(ChatMessage::getConversationId, convId)
                 .eq(ChatMessage::getClientMsgId, clientMsgId));
@@ -673,7 +1527,9 @@ public class ChatService {
             if (!existing.getSenderPid().equals(user.pid()) || !existing.getKind().equals(kind)) {
                 throw new BizException("消息 ID 冲突");
             }
-            return toView(existing, Map.of(), loadReplyMap(List.of(existing)));
+            Map<String, ImageViews.ImageAssetSummary> existingSummary = existing.getImageAssetId() == null
+                    ? Map.of() : imageService.summarizeBatch(List.of(existing.getImageAssetId()));
+            return toView(existing, Map.of(), loadReplyMap(List.of(existing)), Map.of(), existingSummary);
         }
 
         ChatMessage replyTarget = null;
@@ -684,24 +1540,37 @@ public class ChatService {
             }
         }
 
+        ChatConversation conversation = conversationMapper.selectById(convId);
+        ChatMember senderMember = findMember(convId, user.pid());
+        boolean isGroup = conversation != null && "group".equals(conversation.getType());
+        String effectiveSenderName = isGroup ? displayMemberName(senderMember, user.nickname()) : user.nickname();
+        boolean isImageOrSticker = "image".equals(kind) || "sticker".equals(kind);
+        boolean isMediaUrlKind = isImageOrSticker || "video".equals(kind);
+
         ChatMessage message = new ChatMessage();
         message.setConversationId(convId);
         message.setSenderPid(user.pid());
-        message.setSenderName(user.nickname());
+        message.setSenderName(effectiveSenderName);
         message.setSenderAvatar(user.avatarUrl());
         message.setKind(kind);
-        message.setContent("image".equals(kind) ? "" : content);
-        message.setImageUrl("image".equals(kind) ? imageUrl : null);
+        message.setContent(isImageOrSticker ? "" : content);
+        message.setImageUrl(isMediaUrlKind ? imageUrl : null);
+        message.setImageAssetId("image".equals(kind) ? imageAssetId : null);
         message.setReplyToId(replyTarget == null ? null : replyTarget.getId());
         message.setClientMsgId(clientMsgId);
         message.setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
+        if ("image".equals(kind) && imageAssetId != null) {
+            imageService.addReference(imageAssetId, ImageReference.REF_CHAT_MESSAGE,
+                    String.valueOf(message.getId()), String.valueOf(convId));
+        }
         if (file != null) storeFile(message.getId(), file);
 
-        ChatConversation conversation = conversationMapper.selectById(convId);
         if (conversation != null) {
             String preview = switch (kind) {
                 case "image" -> "[图片]";
+                case "sticker" -> "[动画表情]";
+                case "video" -> "[视频]";
                 case "file" -> "[文件] " + content;
                 default -> content;
             };
@@ -716,7 +1585,12 @@ public class ChatService {
         }
 
         Map<Long, ChatMessage> replyMap = replyTarget == null ? Map.of() : Map.of(replyTarget.getId(), replyTarget);
-        ChatViews.MessageView view = toView(message, Map.of(), replyMap);
+        Map<String, String> nickMap = isGroup && senderMember != null && senderMember.getNicknameInGroup() != null
+                && !senderMember.getNicknameInGroup().isBlank()
+                ? Map.of(user.pid(), senderMember.getNicknameInGroup().trim()) : Map.of();
+        Map<String, ImageViews.ImageAssetSummary> imgSummary = message.getImageAssetId() == null
+                ? Map.of() : imageService.summarizeBatch(List.of(message.getImageAssetId()));
+        ChatViews.MessageView view = toView(message, Map.of(), replyMap, nickMap, imgSummary);
         Set<String> pids = new LinkedHashSet<>(memberMapper.selectList(new LambdaQueryWrapper<ChatMember>()
                 .eq(ChatMember::getConversationId, convId)).stream()
                 .map(ChatMember::getUserPid).toList());
@@ -753,6 +1627,11 @@ public class ChatService {
         return storage.toInlineUrl(storage.uploadChatImage(file));
     }
 
+    public String uploadVideo(SiteAuthService.AuthUser user, MultipartFile file) {
+        requireWhitelisted(user.pid());
+        return storage.toInlineUrl(storage.uploadChatVideo(file));
+    }
+
     private Map<Long, ChatMessage> loadReplyMap(List<ChatMessage> rows) {
         Set<Long> ids = rows.stream()
                 .map(ChatMessage::getReplyToId)
@@ -770,6 +1649,8 @@ public class ChatService {
         if (!recalled) {
             text = switch (target.getKind() == null ? "text" : target.getKind()) {
                 case "image" -> "[图片]";
+                case "sticker" -> "[动画表情]";
+                case "video" -> "[视频]";
                 case "file" -> "[文件] " + (target.getContent() == null ? "" : target.getContent());
                 default -> target.getContent() == null ? "" : target.getContent();
             };
@@ -785,16 +1666,32 @@ public class ChatService {
 
     private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars,
                                          Map<Long, ChatMessage> replyMap) {
+        return toView(message, liveAvatars, replyMap, Map.of(), Map.of());
+    }
+
+    private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars,
+                                         Map<Long, ChatMessage> replyMap, Map<String, String> groupNickMap) {
+        return toView(message, liveAvatars, replyMap, groupNickMap, Map.of());
+    }
+
+    private ChatViews.MessageView toView(ChatMessage message, Map<String, String> liveAvatars,
+                                         Map<Long, ChatMessage> replyMap, Map<String, String> groupNickMap,
+                                         Map<String, ImageViews.ImageAssetSummary> imageSummaries) {
         String rawAvatar = liveAvatars.getOrDefault(message.getSenderPid(), message.getSenderAvatar());
         boolean recalled = message.getRecalledAt() != null;
         ChatViews.ReplyPreview reply = message.getReplyToId() == null ? null
                 : toReplyPreview(replyMap.get(message.getReplyToId()));
+        String senderName = "system".equals(message.getKind())
+                ? message.getSenderName()
+                : groupNickMap.getOrDefault(message.getSenderPid(), message.getSenderName());
+        ImageViews.ImageAssetSummary imgAsset = (!recalled && message.getImageAssetId() != null)
+                ? imageSummaries.get(message.getImageAssetId()) : null;
         return new ChatViews.MessageView(
                 message.getId(), message.getConversationId(), message.getSenderPid(),
-                message.getSenderName(), storage.toInlineAvatarThumb(rawAvatar), message.getKind(),
+                senderName, storage.toInlineAvatarThumb(rawAvatar), message.getKind(),
                 recalled ? "" : message.getContent(),
                 recalled ? null : storage.toInlineUrl(message.getImageUrl()),
                 message.getClientMsgId(), message.getCreatedAt(),
-                message.getReplyToId(), reply, recalled, message.getRecalledAt());
+                message.getReplyToId(), reply, recalled, message.getRecalledAt(), imgAsset);
     }
 }

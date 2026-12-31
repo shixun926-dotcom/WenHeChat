@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,10 +14,13 @@ import '../theme.dart';
 import '../utils/format.dart';
 import '../utils/ui.dart';
 import '../widgets/app_avatar.dart';
+import '../widgets/emoji_sticker_panel.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/message_bubble.dart';
 import 'friend_profile_screen.dart';
+import 'group_settings_screen.dart';
+import 'profile_edit_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final ApiClient api;
@@ -49,14 +53,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   StreamSubscription<ChatMessage>? _messageSub;
   StreamSubscription<RecallEvent>? _recallSub;
   StreamSubscription<ReadReceiptEvent>? _readSub;
+  StreamSubscription<ConversationUpdatedEvent>? _convSub;
   StreamSubscription<String>? _statusSub;
   Timer? _highlightTimer;
 
+  late Conversation _conv;
   List<ChatMessage> _messages = [];
   final Map<String, int> _readCursors = {};
   ChatMessage? _replyTarget;
   int? _highlightedId;
   bool _searching = false;
+  bool _showEmoji = false;
+  String _dismissedAnnKey = '';
   List<LocalSearchHit> _searchHits = [];
   int _searchIndex = 0;
   bool _loading = true;
@@ -71,19 +79,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   String _status = 'connecting';
   bool _handledInitialJump = false;
 
-  int get _convId => widget.conversation.id;
+  int get _convId => _conv.id;
   String get _myPid => widget.store.myPid;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _conv = widget.conversation;
     _status = widget.socket.lastStatus;
-    for (final m in widget.conversation.members) {
+    for (final m in _conv.members) {
       if (m.lastReadMessageId > 0) {
         _readCursors[m.pid] = m.lastReadMessageId;
       }
     }
+    _inputFocus.addListener(() {
+      if (_inputFocus.hasFocus && _showEmoji && mounted) {
+        setState(() => _showEmoji = false);
+      }
+    });
     _messageSub = widget.socket.messages
         .where((message) => message.conversationId == _convId)
         .listen(_onIncoming);
@@ -93,6 +107,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _readSub = widget.socket.readReceipts
         .where((e) => e.conversationId == _convId)
         .listen(_onReadReceipt);
+    _convSub = widget.socket.conversationUpdates
+        .where((e) => e.conversationId == _convId)
+        .listen((_) => unawaited(_refreshConversationMeta()));
     _statusSub = widget.socket.status.listen((value) {
       if (!mounted) return;
       setState(() => _status = value);
@@ -103,6 +120,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _load();
   }
 
+  Future<void> _refreshConversationMeta() async {
+    try {
+      final fresh = await widget.api.conversationDetail(_convId);
+      if (!mounted) return;
+      setState(() => _conv = fresh);
+    } on ApiException catch (e) {
+      if (mounted && (e.message.contains('不在') || e.message.contains('不存在'))) {
+        Navigator.of(context).maybePop();
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -110,6 +139,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _messageSub?.cancel();
     _recallSub?.cancel();
     _readSub?.cancel();
+    _convSub?.cancel();
     _statusSub?.cancel();
     _scroll.removeListener(_onScroll);
     _searchCtrl.removeListener(_runInChatSearch);
@@ -407,8 +437,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showMessageActions(ChatMessage msg) async {
-    if (msg.recalled || msg.state != MessageState.sent || msg.id <= 0) return;
+    if (msg.recalled || msg.kind == 'system' || msg.state != MessageState.sent || msg.id <= 0) return;
     final canCopy = msg.kind == 'text' && msg.content.isNotEmpty;
+    final canSaveSticker = (msg.kind == 'image' || msg.kind == 'sticker') &&
+        (msg.imageUrl?.startsWith('http') ?? false);
     final canRecall = msg.canRecallNow(myPid: _myPid);
 
     final action = await showModalBottomSheet<String>(
@@ -420,6 +452,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               _actionItem(ctx, Icons.reply_rounded, '回复', 'reply'),
+              if (canSaveSticker) ...[
+                const Divider(height: 0.5, thickness: 0.5),
+                _actionItem(ctx, Icons.favorite_border_rounded, '添加到表情', 'sticker'),
+              ],
               if (canCopy) ...[
                 const Divider(height: 0.5, thickness: 0.5),
                 _actionItem(ctx, Icons.copy_rounded, '复制内容', 'copy'),
@@ -438,6 +474,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (action == 'reply') {
       setState(() => _replyTarget = msg);
       _inputFocus.requestFocus();
+    } else if (action == 'sticker') {
+      try {
+        await widget.api.saveStickerFromUrl(msg.imageUrl!);
+        if (mounted) showAppSnack(context, '已添加到自定义表情包');
+      } on ApiException catch (e) {
+        if (mounted) showAppSnack(context, e.message);
+      }
     } else if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text: msg.content));
       if (mounted) showAppSnack(context, '已复制消息内容');
@@ -486,12 +529,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   ({String? label, bool done, bool tappable}) _receiptFor(ChatMessage msg) {
     if (msg.senderPid != _myPid ||
+        msg.kind == 'system' ||
         msg.state != MessageState.sent ||
         msg.recalled ||
         msg.id <= 0) {
       return (label: null, done: false, tappable: false);
     }
-    final others = widget.conversation.members
+    final others = _conv.members
         .where((m) => m.pid != _myPid)
         .toList();
     if (others.isEmpty) {
@@ -502,7 +546,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final cursor = _readCursors[m.pid] ?? m.lastReadMessageId;
       if (cursor >= msg.id) readCount++;
     }
-    if (widget.conversation.type == 'single') {
+    if (_conv.type == 'single') {
       return readCount > 0
           ? (label: '已读', done: true, tappable: false)
           : (label: '未读', done: false, tappable: false);
@@ -517,7 +561,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showReadReceiptSheet(ChatMessage msg) async {
-    final others = widget.conversation.members
+    final others = _conv.members
         .where((m) => m.pid != _myPid)
         .toList();
     final readMembers = <Member>[];
@@ -707,10 +751,81 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _sendSticker(StickerItem sticker) async {
+    if (sticker.imageUrl.isEmpty) return;
+    final reply = _replyTarget;
+    if (reply != null) setState(() => _replyTarget = null);
+    final clientMsgId = ApiClient.newClientMsgId();
+    _appendOptimistic(ChatMessage(
+      id: --_tempId,
+      conversationId: _convId,
+      senderPid: _myPid,
+      senderName: widget.store.myName,
+      kind: 'sticker',
+      content: '',
+      imageUrl: sticker.imageUrl,
+      clientMsgId: clientMsgId,
+      createdAt: DateTime.now(),
+      state: MessageState.sending,
+      replyToId: reply?.id,
+      replyTo: reply?.toReplyPreview(),
+    ));
+    try {
+      final sent = await widget.api.sendSticker(
+        _convId,
+        sticker.imageUrl,
+        clientMsgId: clientMsgId,
+        replyToId: reply?.id,
+      );
+      _resolveOptimistic(sent);
+    } on ApiException catch (e) {
+      _failOptimistic(clientMsgId);
+      if (mounted) showAppSnack(context, e.message);
+    }
+  }
+
+  void _insertEmoji(String emoji) {
+    final sel = _input.selection;
+    final text = _input.text;
+    final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
+    final end = sel.isValid && sel.end >= 0 ? sel.end : text.length;
+    final next = text.replaceRange(start, end, emoji);
+    _input.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+  }
+
+  Future<void> _openGroupSettings() async {
+    final res = await Navigator.of(context).push<GroupSettingsResult>(
+      MaterialPageRoute(
+        builder: (_) => GroupSettingsScreen(
+          api: widget.api,
+          socket: widget.socket,
+          store: widget.store,
+          initialConversation: _conv,
+          localStore: widget.localStore,
+        ),
+      ),
+    );
+    if (!mounted || res == null) return;
+    if (res.left) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    setState(() {
+      if (res.conversation != null) _conv = res.conversation!;
+      if (res.cleared) {
+        _messages = [];
+        _hasMore = false;
+      }
+      if (res.openSearch) _searching = true;
+    });
+  }
+
   Future<void> _call(bool video) async {
     try {
-      await widget.socket
-          .startCall(_convId, widget.conversation.displayName, video);
+      await widget.socket.startCall(_convId, _conv.displayName, video);
     } on ApiException catch (e) {
       if (mounted) showAppSnack(context, e.message);
     }
@@ -751,20 +866,296 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _sendImage() async {
+  static bool _isStaticHdImagePath(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png');
+  }
+
+  static String _fmtBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  final Map<String, ({String path, bool original, String reqId})> _pendingHdUploads = {};
+
+  Future<bool?> _confirmSendImageSheet(File file, int fileSize) {
+    var sendOriginal = false;
+    return showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => AppSheet(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  '发送图片',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    height: 180,
+                    color: AppColors.slate100,
+                    alignment: Alignment.center,
+                    child: Image.file(file, fit: BoxFit.contain),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '发送原图（${_fmtBytes(fileSize)}）',
+                    style: const TextStyle(
+                        fontSize: 14.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    sendOriginal
+                        ? '保留原始文件字节供对方无损下载，可能包含拍摄时间、设备与 GPS 位置信息'
+                        : '普通模式：服务端生成高清预览与缩略图，自动清理拍摄位置等元数据',
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.slate500),
+                  ),
+                  value: sendOriginal,
+                  onChanged: (v) => setSheet(() => sendOriginal = v),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(ctx).pop(null),
+                        child: const Text('取消'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(sendOriginal),
+                        child: Text(sendOriginal ? '发送原图' : '发送'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendImage({ImageSource source = ImageSource.gallery}) async {
     if (_uploading) return;
     XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 82,
-        maxWidth: 1600,
-      );
+      picked = await ImagePicker().pickImage(source: source);
     } catch (_) {
-      if (mounted) showAppSnack(context, '无法打开相册，请检查系统权限');
+      if (mounted) {
+        showAppSnack(
+          context,
+          source == ImageSource.camera ? '无法打开相机，请检查相机权限' : '无法打开相册，请检查系统权限',
+        );
+      }
       return;
     }
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
+    await _sendImageFile(picked.path);
+  }
+
+  Future<void> _sendImageFile(
+    String pickedPath, {
+    bool? presetOriginal,
+  }) async {
+    if (_uploading || !mounted) return;
+    final pickedFile = File(pickedPath);
+    final fileSize = await pickedFile.length();
+    if (fileSize <= 0) {
+      if (mounted) showAppSnack(context, '图片文件为空');
+      return;
+    }
+    if (fileSize > 20 * 1024 * 1024) {
+      if (mounted) showAppSnack(context, '图片不能超过 20 MB');
+      return;
+    }
+
+    final isHdStatic = _isStaticHdImagePath(pickedPath);
+    bool originalMode = presetOriginal ?? false;
+    if (isHdStatic && presetOriginal == null) {
+      final choice = await _confirmSendImageSheet(pickedFile, fileSize);
+      if (choice == null || !mounted) return;
+      originalMode = choice;
+    }
+
+    final reply = _replyTarget;
+    if (reply != null) setState(() => _replyTarget = null);
+    final clientMsgId = ApiClient.newClientMsgId();
+    final clientReqId = ApiClient.newClientMsgId();
+
+    _appendOptimistic(ChatMessage(
+      id: --_tempId,
+      conversationId: _convId,
+      senderPid: _myPid,
+      senderName: widget.store.myName,
+      senderAvatar: widget.store.myAvatar,
+      kind: 'image',
+      content: '',
+      imageUrl: pickedPath,
+      clientMsgId: clientMsgId,
+      createdAt: DateTime.now(),
+      state: MessageState.sending,
+      replyToId: reply?.id,
+      replyTo: reply?.toReplyPreview(),
+    ));
+    setState(() => _uploading = true);
+    try {
+      if (isHdStatic) {
+        _pendingHdUploads[clientMsgId] =
+            (path: pickedPath, original: originalMode, reqId: clientReqId);
+        // 严禁在原图模式下做任何客户端压缩或重编码，直接上传原始文件流
+        final imageId = await widget.api.uploadImageAsset(
+          pickedPath,
+          originalMode: originalMode,
+          clientRequestId: clientReqId,
+        );
+        await widget.api.waitForImageAssetReady(imageId);
+        final sent = await widget.api.sendImageAsset(
+          _convId,
+          imageId,
+          clientMsgId: clientMsgId,
+          replyToId: reply?.id,
+        );
+        _pendingHdUploads.remove(clientMsgId);
+        _resolveOptimistic(sent);
+      } else {
+        var uploadPath = pickedPath;
+        try {
+          if (fileSize > 10 * 1024 * 1024 && Platform.isAndroid) {
+            final shrunk = await ChatSocket.device.invokeMethod<String>(
+              'compressLargeImage',
+              {'path': uploadPath, 'maxDim': 3200, 'quality': 92},
+            );
+            if (shrunk != null && shrunk.isNotEmpty) uploadPath = shrunk;
+          }
+        } catch (_) {}
+        final url = await widget.api.uploadImage(uploadPath);
+        if (url.isEmpty) throw ApiException('图片上传失败');
+        final sent = await widget.api.sendImage(
+          _convId,
+          url,
+          clientMsgId: clientMsgId,
+          replyToId: reply?.id,
+        );
+        _resolveOptimistic(sent);
+      }
+    } on ApiException catch (e) {
+      _failOptimistic(clientMsgId);
+      if (mounted) showAppSnack(context, e.message);
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  /// 微信风格一体化拍摄入口：Android 直接打开「轻触拍照、长按 15 秒摄像」原生相机页。
+  Future<void> _showShootSheet() async {
+    if (_uploading) return;
+    _inputFocus.unfocus();
+    if (_showEmoji) setState(() => _showEmoji = false);
+    if (Platform.isAndroid) {
+      try {
+        final captured = await ChatSocket.device
+            .invokeMapMethod<String, dynamic>('captureMedia');
+        if (!mounted || captured == null) return;
+        final kind = (captured['kind'] as String? ?? '').trim();
+        final path = (captured['path'] as String? ?? '').trim();
+        if (path.isEmpty) return;
+        if (kind == 'photo') {
+          await _sendImageFile(path, presetOriginal: captured['original'] == true);
+        } else if (kind == 'video') {
+          await _sendVideoFile(
+            path,
+            initialDurationSec: (captured['durationSec'] as num?)?.toInt() ?? 0,
+          );
+        }
+        return;
+      } on MissingPluginException {
+        // 测试或无原生通道环境回退到底部菜单
+      } on PlatformException catch (e) {
+        if (mounted) showAppSnack(context, e.message ?? '无法打开相机');
+        return;
+      }
+    }
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => AppSheet(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _actionItem(ctx, Icons.photo_camera_rounded, '拍摄照片', 'photo'),
+              const Divider(height: 0.5, thickness: 0.5),
+              _actionItem(ctx, Icons.videocam_rounded, '拍摄视频（15 秒内）', 'video'),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'photo') {
+      await _sendImage(source: ImageSource.camera);
+    } else if (choice == 'video') {
+      await _shootVideo();
+    }
+  }
+
+  Future<void> _shootVideo() async {
+    if (_uploading) return;
+    XFile? picked;
+    try {
+      picked = await ImagePicker().pickVideo(
+        source: ImageSource.camera,
+        maxDuration: const Duration(seconds: 15),
+      );
+    } catch (_) {
+      if (mounted) showAppSnack(context, '无法打开相机录像，请检查相机和麦克风权限');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    await _sendVideoFile(picked.path);
+  }
+
+  Future<void> _sendVideoFile(String videoPath, {int initialDurationSec = 0}) async {
+    if (_uploading || !mounted) return;
+    var durationSec = initialDurationSec;
+    var sizeBytes = 0;
+    try {
+      sizeBytes = await File(videoPath).length();
+      if (Platform.isAndroid) {
+        final info = await ChatSocket.device
+            .invokeMapMethod<String, dynamic>('inspectVideo', {'path': videoPath});
+        if (info != null) {
+          final durMs = (info['durationMs'] as num?)?.toInt() ?? 0;
+          final detected = (info['durationSec'] as num?)?.toInt() ?? 0;
+          if (detected > 0) durationSec = detected;
+          if (durMs > 16200) {
+            if (mounted) showAppSnack(context, '视频超过 15 秒，请重新拍摄 15 秒以内的短视频');
+            return;
+          }
+        }
+      }
+    } catch (_) {}
+    if (sizeBytes <= 0 || sizeBytes > 25 * 1024 * 1024) {
+      if (mounted) showAppSnack(context, '视频文件过大（上限 25 MB），请缩短录制时长');
+      return;
+    }
 
     final reply = _replyTarget;
     if (reply != null) setState(() => _replyTarget = null);
@@ -774,9 +1165,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       conversationId: _convId,
       senderPid: _myPid,
       senderName: widget.store.myName,
-      kind: 'image',
-      content: '',
-      imageUrl: picked.path,
+      senderAvatar: widget.store.myAvatar,
+      kind: 'video',
+      content: durationSec > 0 ? '$durationSec' : '',
+      imageUrl: videoPath,
       clientMsgId: clientMsgId,
       createdAt: DateTime.now(),
       state: MessageState.sending,
@@ -785,11 +1177,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ));
     setState(() => _uploading = true);
     try {
-      final url = await widget.api.uploadImage(picked.path);
-      if (url.isEmpty) throw ApiException('图片上传失败');
-      final sent = await widget.api.sendImage(
+      final url = await widget.api.uploadVideo(videoPath);
+      if (url.isEmpty) throw ApiException('视频上传失败');
+      final sent = await widget.api.sendVideo(
         _convId,
         url,
+        durationSec: durationSec > 0 ? durationSec : null,
         clientMsgId: clientMsgId,
         replyToId: reply?.id,
       );
@@ -802,6 +1195,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _playVideo(ChatMessage msg) async {
+    final url = (msg.imageUrl ?? '').trim();
+    if (url.isEmpty) return;
+    if (!Platform.isAndroid) {
+      showAppSnack(context, '当前平台暂不支持内嵌视频播放');
+      return;
+    }
+    try {
+      await ChatSocket.device.invokeMethod('playVideo', {
+        'url': url,
+        'title': '${msg.senderName.isEmpty ? "视频" : msg.senderName} · 短视频',
+      });
+    } on PlatformException catch (e) {
+      if (mounted) showAppSnack(context, e.message ?? '无法播放视频');
+    }
+  }
+
   Future<void> _retry(ChatMessage message) async {
     if (message.state != MessageState.failed) return;
     final index = _indexOf(message);
@@ -811,13 +1221,45 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
     try {
       if (message.kind == 'image') {
+        final pendingHd = _pendingHdUploads[message.clientMsgId];
+        if (pendingHd != null) {
+          final imageId = await widget.api.uploadImageAsset(
+            pendingHd.path,
+            originalMode: pendingHd.original,
+            clientRequestId: pendingHd.reqId,
+          );
+          await widget.api.waitForImageAssetReady(imageId);
+          final sent = await widget.api.sendImageAsset(
+            _convId,
+            imageId,
+            clientMsgId: message.clientMsgId,
+            replyToId: message.replyToId,
+          );
+          _pendingHdUploads.remove(message.clientMsgId);
+          _resolveOptimistic(sent);
+        } else {
+          final local = (message.imageUrl ?? '').trim();
+          final url = local.startsWith('http')
+              ? local
+              : await widget.api.uploadImage(local);
+          final sent = await widget.api.sendImage(
+            _convId,
+            url,
+            clientMsgId: message.clientMsgId,
+            replyToId: message.replyToId,
+          );
+          _resolveOptimistic(sent);
+        }
+      } else if (message.kind == 'video') {
         final local = (message.imageUrl ?? '').trim();
         final url = local.startsWith('http')
             ? local
-            : await widget.api.uploadImage(local);
-        final sent = await widget.api.sendImage(
+            : await widget.api.uploadVideo(local);
+        final dur = int.tryParse(message.content.trim());
+        final sent = await widget.api.sendVideo(
           _convId,
           url,
+          durationSec: dur,
           clientMsgId: message.clientMsgId,
           replyToId: message.replyToId,
         );
@@ -858,14 +1300,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
 
       final mine = message.senderPid == _myPid;
-      final prevSame = prev != null &&
+      final isSys = message.kind == 'system';
+      final prevSame = !isSys &&
+          prev != null &&
+          prev.kind != 'system' &&
+          !prev.recalled &&
           !newSection &&
           prev.senderPid == message.senderPid &&
           mTime != null &&
           pTime != null &&
           mTime.difference(pTime).inMinutes <= 3;
       var nextSame = false;
-      if (next != null &&
+      if (!isSys &&
+          next != null &&
+          next.kind != 'system' &&
+          !next.recalled &&
           next.senderPid == message.senderPid &&
           mTime != null &&
           next.createdAt != null) {
@@ -876,8 +1325,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       rows.add(_MessageRow(
         message: message,
         mine: mine,
-        showAvatar: !mine && !prevSame,
-        showName: !mine && widget.conversation.type == 'group' && !prevSame,
+        showAvatar: !prevSame,
+        showName: !mine && _conv.type == 'group' && _conv.showMemberNicknames && !prevSame,
         showTime: !nextSame && !newSection,
         tail: !nextSame,
       ));
@@ -889,8 +1338,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final rows = _buildRows();
     final online = _status == 'connected';
-    final conversation = widget.conversation;
+    final conversation = _conv;
     final topPad = MediaQuery.paddingOf(context).top;
+    final ann = conversation.type == 'group' ? (conversation.announcement ?? '').trim() : '';
+    final annKey = ann.isNotEmpty ? '${conversation.id}|${conversation.announcementAt?.toIso8601String() ?? ann}' : '';
+    final showAnnBanner = ann.isNotEmpty && annKey != _dismissedAnnKey;
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -953,18 +1405,33 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Text(
-                                    conversation.displayName.isEmpty
-                                        ? '会话'
-                                        : conversation.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 16.5,
-                                      letterSpacing: -0.25,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.ink,
-                                    ),
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          conversation.displayName.isEmpty
+                                              ? '会话'
+                                              : conversation.displayName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 16.5,
+                                            letterSpacing: -0.25,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.ink,
+                                          ),
+                                        ),
+                                      ),
+                                      if (conversation.type == 'group')
+                                        Text(
+                                          ' (${conversation.members.length})',
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.slate500,
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                   if (conversation.type == 'group')
                                     Text(
@@ -1012,6 +1479,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         onPressed: online ? () => _call(true) : null,
                       ),
                     ],
+                    GlassIconButton(
+                      tooltip: conversation.type == 'group' ? '群聊信息' : '聊天信息',
+                      icon: Icons.more_horiz_rounded,
+                      size: 38,
+                      onPressed: _openGroupSettings,
+                    ),
                   ],
                 ),
               ),
@@ -1083,16 +1556,52 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 child: _buildMessageList(rows, topPad),
                               ),
                   ),
-                  if (_searching)
+                  if (showAnnBanner)
                     Positioned(
                       top: topPad + 62,
+                      left: 0,
+                      right: 0,
+                      child: LiquidGlass(
+                        blur: 22,
+                        tint: const Color(0xECF4F8FF),
+                        showBottomSeparator: true,
+                        padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.campaign_outlined, size: 17, color: AppColors.accentText),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: _openGroupSettings,
+                                child: Text(
+                                  '群公告：$ann',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5, color: AppColors.ink),
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.slate500),
+                              onPressed: () => setState(() => _dismissedAnnKey = annKey),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (_searching)
+                    Positioned(
+                      top: topPad + (showAnnBanner ? 102 : 62),
                       left: 0,
                       right: 0,
                       child: _buildInChatSearchBar(),
                     ),
                   if (!online)
                     Positioned(
-                      top: topPad + (_searching ? 116 : 62),
+                      top: topPad + (showAnnBanner ? 102 : 62) + (_searching ? 54 : 0),
                       left: 0,
                       right: 0,
                       child: _buildOfflineBanner(),
@@ -1108,6 +1617,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ),
           _buildInputBar(),
+          if (_showEmoji)
+            EmojiStickerPanel(
+              api: widget.api,
+              store: widget.store,
+              onEmojiSelected: _insertEmoji,
+              onStickerSelected: (s) {
+                setState(() => _showEmoji = false);
+                unawaited(_sendSticker(s));
+              },
+            ),
         ],
       ),
     );
@@ -1256,21 +1775,47 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final itemKey = r.message.id > 0
             ? _msgKeys.putIfAbsent(r.message.id, GlobalKey.new)
             : null;
+        final memberByPid = _conv.members
+            .where((m) => m.pid == r.message.senderPid)
+            .firstOrNull;
+        final resolvedAvatarUrl = r.mine
+            ? (widget.store.myAvatar.isNotEmpty
+                ? widget.store.myAvatar
+                : (r.message.senderAvatar ?? memberByPid?.avatarUrl))
+            : ((r.message.senderAvatar?.isNotEmpty ?? false)
+                ? r.message.senderAvatar
+                : (memberByPid?.avatarUrl ??
+                    (_conv.type == 'single' ? _conv.avatarUrl : null)));
+        final resolvedAvatarName = r.mine
+            ? (widget.store.myName.isNotEmpty
+                ? widget.store.myName
+                : r.message.senderName)
+            : (r.message.senderName.isNotEmpty
+                ? r.message.senderName
+                : (memberByPid?.name ?? _conv.displayName));
         return KeyedSubtree(
           key: itemKey,
           child: MessageBubble(
             message: r.message,
             mine: r.mine,
-            group: widget.conversation.type == 'group',
+            group: _conv.type == 'group',
             showAvatar: r.showAvatar,
             showName: r.showName,
             showTime: r.showTime,
             tail: r.tail,
+            avatarUrlOverride: resolvedAvatarUrl,
+            avatarNameOverride: resolvedAvatarName,
             readLabel: receipt.label,
             readDone: receipt.done,
             highlighted: _highlightedId != null && _highlightedId == r.message.id,
+            api: widget.api,
+            serverBaseUrl: widget.api.baseUrl,
+            authHeaders: widget.api.authHeaders,
             onDownload: () => _file(r.message),
-            onActionMenu: r.message.state == MessageState.sent && !r.message.recalled
+            onVideoTap: () => _playVideo(r.message),
+            onActionMenu: r.message.state == MessageState.sent &&
+                    !r.message.recalled &&
+                    r.message.kind != 'system'
                 ? () => _showMessageActions(r.message)
                 : null,
             onReplyTap: r.message.replyTo != null
@@ -1280,16 +1825,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ? () => _showReadReceiptSheet(r.message)
                 : null,
             onAvatarTap: r.mine
-                ? null
+                ? () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ProfileEditScreen(api: widget.api),
+                      ),
+                    )
                 : () => Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => FriendProfileScreen(
                           api: widget.api,
                           socket: widget.socket,
                           pid: r.message.senderPid,
-                          initialName: r.message.senderName,
-                          initialAvatarUrl: r.message.senderAvatar,
-                          fromChat: false,
+                          initialName: resolvedAvatarName,
+                          initialAvatarUrl: resolvedAvatarUrl,
+                          fromChat: _conv.type == 'single',
                         ),
                       ),
                     ),
@@ -1420,7 +1969,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           children: [
             if (_replyTarget != null) _buildReplyComposerBar(_replyTarget!),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
               child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1435,19 +1984,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     pressedScale: 0.90,
                     haptic: true,
                     child: Container(
-                      width: 40,
-                      height: 40,
+                      width: 34,
+                      height: 34,
                       decoration: const BoxDecoration(
                         color: AppColors.fill2,
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(Icons.attach_file_rounded,
-                          size: 20, color: AppColors.ink2),
+                          size: 18, color: AppColors.ink2),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Tooltip(
                 message: '发送图片',
                 child: Semantics(
@@ -1455,12 +2004,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   label: '发送图片',
                   enabled: !_uploading,
                   child: SpringTap(
-                    onTap: _uploading ? null : _sendImage,
+                    onTap: _uploading ? null : () => _sendImage(),
                     pressedScale: 0.90,
                     haptic: true,
                     child: Container(
-                      width: 40,
-                      height: 40,
+                      width: 34,
+                      height: 34,
                       decoration: const BoxDecoration(
                         color: AppColors.fill2,
                         shape: BoxShape.circle,
@@ -1468,16 +2017,77 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       alignment: Alignment.center,
                       child: _uploading
                           ? const SizedBox(
-                              width: 18,
-                              height: 18,
+                              width: 16,
+                              height: 16,
                               child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.image_outlined,
-                              size: 21, color: AppColors.ink2),
+                              size: 19, color: AppColors.ink2),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: '拍摄照片或 15 秒视频',
+                child: Semantics(
+                  button: true,
+                  label: '拍摄照片或 15 秒视频',
+                  enabled: !_uploading,
+                  child: SpringTap(
+                    onTap: _uploading ? null : _showShootSheet,
+                    pressedScale: 0.90,
+                    haptic: true,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: const BoxDecoration(
+                        color: AppColors.fill2,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.photo_camera_outlined,
+                          size: 19, color: AppColors.ink2),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: '表情与自定义表情包',
+                child: Semantics(
+                  button: true,
+                  label: '表情与自定义表情包',
+                  child: SpringTap(
+                    onTap: () {
+                      if (_showEmoji) {
+                        setState(() => _showEmoji = false);
+                        _inputFocus.requestFocus();
+                      } else {
+                        _inputFocus.unfocus();
+                        setState(() => _showEmoji = true);
+                      }
+                    },
+                    pressedScale: 0.90,
+                    haptic: true,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: _showEmoji ? AppColors.accentSoft : AppColors.fill2,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _showEmoji
+                            ? Icons.keyboard_alt_outlined
+                            : Icons.sentiment_satisfied_alt_rounded,
+                        size: 19,
+                        color: _showEmoji ? AppColors.accentText : AppColors.ink2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: Container(
                   decoration: BoxDecoration(

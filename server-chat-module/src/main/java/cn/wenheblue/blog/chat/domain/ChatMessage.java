@@ -18,6 +18,7 @@ public class ChatMessage {
     private String kind;
     private String content;
     private String imageUrl;
+    private String imageAssetId;
     private Long replyToId;
     private LocalDateTime recalledAt;
     private String clientMsgId;
@@ -39,6 +40,8 @@ public class ChatMessage {
     public void setContent(String content) { this.content = content; }
     public String getImageUrl() { return imageUrl; }
     public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public String getImageAssetId() { return imageAssetId; }
+    public void setImageAssetId(String imageAssetId) { this.imageAssetId = imageAssetId; }
     public Long getReplyToId() { return replyToId; }
     public void setReplyToId(Long replyToId) { this.replyToId = replyToId; }
     public LocalDateTime getRecalledAt() { return recalledAt; }

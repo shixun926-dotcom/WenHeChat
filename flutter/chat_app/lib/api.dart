@@ -11,6 +11,21 @@ import 'package:http_parser/http_parser.dart';
 import 'config.dart';
 import 'models.dart';
 import 'store.dart';
+import 'utils/sha256.dart';
+
+class DownloadedImage {
+  final Uint8List bytes;
+  final String mimeType;
+  final String sha256;
+  final bool verified;
+
+  const DownloadedImage({
+    required this.bytes,
+    required this.mimeType,
+    required this.sha256,
+    required this.verified,
+  });
+}
 
 class ApiException implements Exception {
   final String message;
@@ -61,6 +76,19 @@ class ApiClient {
         .replaceFirst(RegExp(r'^http'), 'ws');
   }
 
+  Map<String, String> get authHeaders =>
+      store.token.isEmpty ? const {} : {'Authorization': store.token};
+
+  String resolveUrl(String pathOrUrl) {
+    final trimmed = pathOrUrl.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    final base = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    return trimmed.startsWith('/') ? '$base$trimmed' : '$base/$trimmed';
+  }
+
   Uri _uri(String path, [Map<String, dynamic>? query]) {
     final base = baseUrl.replaceAll(RegExp(r'/+$'), '');
     final queryParams =
@@ -79,7 +107,10 @@ class ApiClient {
     final headers = <String, String>{'Content-Type': 'application/json'};
     if (auth) headers['Authorization'] = store.token;
     if (admin != null) {
-      if (Uri.parse(baseUrl).scheme != 'https') {
+      final uri = Uri.parse(baseUrl);
+      final isLocal = uri.scheme == 'http' &&
+          (uri.host == '127.0.0.1' || uri.host == 'localhost');
+      if (uri.scheme != 'https' && !isLocal) {
         throw ApiException('仅允许在 HTTPS 下管理权限');
       }
       headers['X-Chat-Admin-Token'] = admin;
@@ -344,6 +375,152 @@ class ApiClient {
     return ChatMessage.fromJson(data);
   }
 
+  Future<ChatMessage> sendImageAsset(int conversationId, String imageAssetId,
+      {String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
+      'conversationId': conversationId,
+      'kind': 'image',
+      'imageAssetId': imageAssetId,
+      'clientMsgId': clientMsgId ?? newClientMsgId(),
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
+    return ChatMessage.fromJson(data);
+  }
+
+  Future<ChatMessage> sendSticker(int conversationId, String imageUrl,
+      {String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
+      'conversationId': conversationId,
+      'kind': 'sticker',
+      'imageUrl': imageUrl,
+      'clientMsgId': clientMsgId ?? newClientMsgId(),
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
+    return ChatMessage.fromJson(data);
+  }
+
+  Future<ChatMessage> sendVideo(int conversationId, String videoUrl,
+      {int? durationSec, String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
+      'conversationId': conversationId,
+      'kind': 'video',
+      'imageUrl': videoUrl,
+      'content': (durationSec != null && durationSec > 0) ? '$durationSec' : '',
+      'clientMsgId': clientMsgId ?? newClientMsgId(),
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
+    return ChatMessage.fromJson(data);
+  }
+
+  Future<List<StickerItem>> stickers() async {
+    final data = await _request('GET', '/api/chat/stickers');
+    final list = data['value'] as List<dynamic>? ?? const [];
+    return list
+        .map((e) => StickerItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<StickerItem> uploadSticker(String filePath, {String? name}) async {
+    final bytes = await File(filePath).readAsBytes();
+    if (bytes.isEmpty) throw ApiException('请选择要上传的表情图片');
+    if (bytes.length > 5 * 1024 * 1024) throw ApiException('表情图片不能超过 5MB');
+    final detected = detectImageType(bytes, filePath);
+    final request = http.MultipartRequest('POST', _uri('/api/chat/stickers'))
+      ..headers['Authorization'] = store.token
+      ..files.add(http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: 'sticker.${detected.ext}',
+        contentType: detected.mediaType,
+      ));
+    if (name != null && name.trim().isNotEmpty) {
+      request.fields['name'] = name.trim();
+    }
+    return StickerItem.fromJson(_decode(await _send(request, 60)));
+  }
+
+  Future<StickerItem> saveStickerFromUrl(String imageUrl,
+      {String? name}) async {
+    final body = <String, dynamic>{'imageUrl': imageUrl};
+    if (name != null && name.trim().isNotEmpty) body['name'] = name.trim();
+    final data =
+        await _request('POST', '/api/chat/stickers/from-url', body: body);
+    return StickerItem.fromJson(data);
+  }
+
+  Future<void> deleteSticker(int id) async {
+    await _request('DELETE', '/api/chat/stickers/$id');
+  }
+
+  Future<Conversation> conversationDetail(int id) async {
+    final data = await _request('GET', '/api/chat/conversations/$id');
+    return Conversation.fromJson(data);
+  }
+
+  Future<Conversation> updateGroup(
+    int id, {
+    String? name,
+    String? announcement,
+    bool? inviteConfirm,
+  }) async {
+    final body = <String, dynamic>{};
+    if (name != null) body['name'] = name;
+    if (announcement != null) body['announcement'] = announcement;
+    if (inviteConfirm != null) body['inviteConfirm'] = inviteConfirm;
+    final data =
+        await _request('PUT', '/api/chat/conversations/$id/group', body: body);
+    return Conversation.fromJson(data);
+  }
+
+  Future<Conversation> updateConversationPreferences(
+    int id, {
+    String? nicknameInGroup,
+    String? remark,
+    bool? muted,
+    bool? pinned,
+    bool? savedToContacts,
+    bool? showMemberNicknames,
+  }) async {
+    final body = <String, dynamic>{};
+    if (nicknameInGroup != null) body['nicknameInGroup'] = nicknameInGroup;
+    if (remark != null) body['remark'] = remark;
+    if (muted != null) body['muted'] = muted;
+    if (pinned != null) body['pinned'] = pinned;
+    if (savedToContacts != null) body['savedToContacts'] = savedToContacts;
+    if (showMemberNicknames != null) {
+      body['showMemberNicknames'] = showMemberNicknames;
+    }
+    final data = await _request(
+        'PUT', '/api/chat/conversations/$id/preferences',
+        body: body);
+    return Conversation.fromJson(data);
+  }
+
+  Future<Conversation> addGroupMembers(int id, List<String> memberPids) async {
+    final data = await _request('POST', '/api/chat/conversations/$id/members',
+        body: {'memberPids': memberPids});
+    return Conversation.fromJson(data);
+  }
+
+  Future<Conversation> removeGroupMember(int id, String pid) async {
+    final data = await _request(
+        'DELETE', '/api/chat/conversations/$id/members/${Uri.encodeComponent(pid)}');
+    return Conversation.fromJson(data);
+  }
+
+  Future<Conversation> clearConversationHistory(int id) async {
+    final data = await _request('POST', '/api/chat/conversations/$id/clear',
+        body: const {});
+    return Conversation.fromJson(data);
+  }
+
+  Future<void> leaveGroup(int id) async {
+    await _request('POST', '/api/chat/conversations/$id/leave', body: const {});
+  }
+
   Future<ChatMessage> recallMessage(int messageId) async {
     final data = await _request('POST', '/api/chat/messages/$messageId/recall');
     return ChatMessage.fromJson(data);
@@ -356,11 +533,132 @@ class ApiClient {
     });
   }
 
+  /// 分层高清图片上传：直接以原始字节流上传至 POST /api/images，原图模式下严禁本地重编码。
+  Future<String> uploadImageAsset(
+    String filePath, {
+    required bool originalMode,
+    required String clientRequestId,
+  }) async {
+    try {
+      final file = File(filePath);
+      final size = await file.length();
+      if (size <= 0) throw ApiException('请选择要上传的图片');
+      if (size > 20 * 1024 * 1024) throw ApiException('图片大小不能超过 20 MB');
+      final bytes = await file.readAsBytes();
+      final detected = detectImageType(bytes, filePath);
+      final baseName = filePath.split(RegExp(r'[/\\]')).last;
+      final fileName = baseName.isNotEmpty ? baseName : 'photo.${detected.ext}';
+      final request = http.MultipartRequest('POST', _uri('/api/images'))
+        ..headers['Authorization'] = store.token
+        ..fields['mode'] = originalMode ? 'ORIGINAL' : 'NORMAL'
+        ..fields['clientRequestId'] = clientRequestId
+        ..files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: fileName,
+          contentType: detected.mediaType,
+        ));
+      final data = _decode(await _send(request, 120));
+      final id = data['imageId'] as String? ?? '';
+      if (id.isEmpty) throw ApiException('服务端未返回图片资源 ID');
+      return id;
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('图片上传超时，请稍后重试');
+    } catch (_) {
+      throw ApiException('图片上传失败，请检查网络');
+    }
+  }
+
+  /// 轮询查询图片衍生版本处理状态，直至 READY 或失败。
+  Future<Map<String, dynamic>> waitForImageAssetReady(
+    String imageId, {
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final data = await _request('GET', '/api/images/$imageId');
+      final st = (data['status'] as String? ?? '').toUpperCase();
+      if (st == 'READY') return data;
+      if (st == 'FAILED') {
+        final code = data['failureCode'] as String? ?? 'FAILED';
+        throw ApiException('图片处理失败（$code）');
+      }
+      await Future.delayed(const Duration(milliseconds: 260));
+    }
+    throw ApiException('图片处理超时，请稍后重试');
+  }
+
+  /// 授权流式下载图片指定版本，并可选执行真实的 SHA-256 完整性校验。
+  Future<DownloadedImage> downloadImageVariant(
+    String pathOrUrl, {
+    String? expectedSha256,
+    bool verifySha256 = false,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final full = resolveUrl(pathOrUrl);
+    if (full.isEmpty) throw ApiException('无效的图片地址');
+    final client = transport();
+    try {
+      final req = await client
+          .getUrl(Uri.parse(full))
+          .timeout(const Duration(seconds: 20));
+      req.followRedirects = false;
+      if (store.token.isNotEmpty) {
+        req.headers.set('Authorization', store.token);
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 401) throw ApiException('登录已失效，请重新登录');
+      if (resp.statusCode == 403) throw ApiException('无权访问该图片');
+      if (resp.statusCode == 404) throw ApiException('图片版本不可用');
+      if (resp.statusCode != 200) {
+        throw ApiException('图片下载失败（HTTP ${resp.statusCode}）');
+      }
+      final total = resp.contentLength > 0 ? resp.contentLength : 0;
+      final builder = BytesBuilder(copy: false);
+      var received = 0;
+      await for (final chunk in resp) {
+        builder.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+      final bytes = builder.takeBytes();
+      if (bytes.isEmpty) throw ApiException('图片内容为空');
+      final serverSha = (resp.headers.value('x-image-sha256') ?? '').trim().toLowerCase();
+      final mime = resp.headers.contentType?.mimeType ?? 'application/octet-stream';
+      var actualSha = serverSha;
+      var verified = false;
+      if (verifySha256) {
+        actualSha = sha256Hex(bytes);
+        final expect = (expectedSha256 ?? serverSha).trim().toLowerCase();
+        if (expect.isNotEmpty && actualSha != expect) {
+          throw ApiException('原图完整性校验失败（SHA-256 不一致），请重新下载');
+        }
+        verified = expect.isNotEmpty && actualSha == expect;
+      }
+      return DownloadedImage(
+        bytes: bytes,
+        mimeType: mime,
+        sha256: actualSha,
+        verified: verified,
+      );
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('图片下载超时，请稍后重试');
+    } catch (_) {
+      throw ApiException('图片下载失败，请检查网络');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<String> uploadImage(String filePath) async {
     try {
       final bytes = await File(filePath).readAsBytes();
       if (bytes.isEmpty) throw ApiException('请选择要上传的图片');
-      if (bytes.length > 5 * 1024 * 1024) throw ApiException('图片不能超过 5MB');
+      if (bytes.length > 10 * 1024 * 1024) throw ApiException('图片不能超过 10MB');
       final detected = detectImageType(bytes, filePath);
       final request = http.MultipartRequest('POST', _uri('/api/chat/image'))
         ..headers['Authorization'] = store.token
@@ -370,13 +668,43 @@ class ApiClient {
           filename: 'chat.${detected.ext}',
           contentType: detected.mediaType,
         ));
-      return _decode(await _send(request, 60))['url'] as String? ?? '';
+      return _decode(await _send(request, 90))['url'] as String? ?? '';
     } on ApiException {
       rethrow;
     } on TimeoutException {
       throw ApiException('图片上传超时，请稍后重试');
     } catch (_) {
       throw ApiException('图片上传失败，请检查网络');
+    }
+  }
+
+  Future<String> uploadVideo(String filePath) async {
+    try {
+      final bytes = await File(filePath).readAsBytes();
+      if (bytes.isEmpty) throw ApiException('请选择要上传的视频');
+      if (bytes.length > 25 * 1024 * 1024) throw ApiException('视频不能超过 25MB');
+      final isWebm = bytes.length >= 4 &&
+          bytes[0] == 0x1A &&
+          bytes[1] == 0x45 &&
+          bytes[2] == 0xDF &&
+          bytes[3] == 0xA3;
+      final ext = isWebm ? 'webm' : 'mp4';
+      final mediaType = MediaType('video', ext);
+      final request = http.MultipartRequest('POST', _uri('/api/chat/video'))
+        ..headers['Authorization'] = store.token
+        ..files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: 'video.$ext',
+          contentType: mediaType,
+        ));
+      return _decode(await _send(request, 120))['url'] as String? ?? '';
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('视频上传超时，请稍后重试');
+    } catch (_) {
+      throw ApiException('视频上传失败，请检查网络');
     }
   }
 
@@ -526,6 +854,85 @@ class ApiClient {
         auth: false,
         body: remove ? null : {'account': value},
         query: remove ? {'pid': value} : null);
+  }
+
+  Future<List<OrgGroup>> orgGroups() async {
+    final data = await _request('GET', '/api/chat/org-groups');
+    final list = data['value'] as List? ?? const [];
+    return list
+        .map((row) => OrgGroup.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<OrgGroup>> adminOrgGroups(String token) async {
+    final data = await _request('GET', '/api/chat/admin/org-groups',
+        admin: token, auth: false);
+    final list = data['value'] as List? ?? const [];
+    return list
+        .map((row) => OrgGroup.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<OrgGroup> adminCreateOrgGroup(String token, String name) async {
+    final data = await _request('POST', '/api/chat/admin/org-groups',
+        admin: token, auth: false, body: {'name': name});
+    return OrgGroup.fromJson(data);
+  }
+
+  Future<OrgGroup> adminRenameOrgGroup(
+      String token, int id, String name) async {
+    final data = await _request('PUT', '/api/chat/admin/org-groups/$id',
+        admin: token, auth: false, body: {'name': name});
+    return OrgGroup.fromJson(data);
+  }
+
+  Future<List<OrgGroup>> adminReorderOrgGroups(
+      String token, List<int> groupIds) async {
+    final data = await _request('PUT', '/api/chat/admin/org-groups/reorder',
+        admin: token, auth: false, body: {'groupIds': groupIds});
+    final list = data['value'] as List? ?? const [];
+    return list
+        .map((row) => OrgGroup.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<OrgGroup>> adminSortOrgGroupsByInitial(String token) async {
+    final data = await _request('POST', '/api/chat/admin/org-groups/sort-alpha',
+        admin: token, auth: false, body: const {});
+    final list = data['value'] as List? ?? const [];
+    return list
+        .map((row) => OrgGroup.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> adminDeleteOrgGroup(String token, int id) async {
+    await _request('DELETE', '/api/chat/admin/org-groups/$id',
+        admin: token, auth: false);
+  }
+
+  Future<List<AdminUser>> adminUsers(String token, {String q = ''}) async {
+    final data = await _request('GET', '/api/chat/admin/users',
+        admin: token,
+        auth: false,
+        query: q.trim().isEmpty ? null : {'q': q.trim()});
+    final list = data['value'] as List? ?? const [];
+    return list
+        .map((row) => AdminUser.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<AdminUser> adminAssignUserGroup(
+      String token, String pid, int? groupId) async {
+    final data = await _request(
+        'PUT', '/api/chat/admin/users/${Uri.encodeComponent(pid)}/group',
+        admin: token, auth: false, body: {'groupId': groupId});
+    return AdminUser.fromJson(data);
+  }
+
+  Future<void> adminDeactivateUser(String token, String pid) async {
+    await _request(
+        'DELETE', '/api/chat/admin/users/${Uri.encodeComponent(pid)}',
+        admin: token, auth: false);
   }
 
   Future<ChatMessage> sendFile(int id, String name, Uint8List bytes,

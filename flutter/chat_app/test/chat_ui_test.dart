@@ -1,8 +1,11 @@
 import 'package:chat_app/api.dart';
 import 'package:chat_app/chat_socket.dart';
 import 'package:chat_app/models.dart';
+import 'package:chat_app/screens/admin_screen.dart';
 import 'package:chat_app/screens/conversations_screen.dart';
 import 'package:chat_app/screens/friend_profile_screen.dart';
+import 'package:chat_app/screens/group_settings_screen.dart';
+import 'package:chat_app/screens/image_preview_screen.dart';
 import 'package:chat_app/screens/login_screen.dart';
 import 'package:chat_app/screens/profile_edit_screen.dart';
 import 'package:chat_app/store.dart';
@@ -51,14 +54,174 @@ class FixtureApi extends ApiClient {
             ]),
       ];
 
+  final List<OrgGroup> _orgGroups = [
+    OrgGroup(id: 10, name: '管理层', sortOrder: 1, memberCount: 1),
+    OrgGroup(id: 20, name: '研发部', sortOrder: 2, memberCount: 1),
+  ];
+  final List<AdminUser> _adminUsers = [
+    AdminUser(
+      pid: 'p2',
+      name: '小张',
+      chatId: 'WH-P2000001',
+      accountHint: '138****1111',
+      groupId: 20,
+      groupName: '研发部',
+      groupOrder: 1,
+    ),
+    AdminUser(
+      pid: 'p3',
+      name: '老王',
+      chatId: 'WH-P3000001',
+      accountHint: '139****2222',
+      groupId: 10,
+      groupName: '管理层',
+      groupOrder: 0,
+    ),
+  ];
+
+  @override
+  Future<List<StickerItem>> stickers() async => const [];
+
+  @override
+  Future<Conversation> conversationDetail(int id) async =>
+      (await conversations()).firstWhere((c) => c.id == id);
+
+  @override
+  Future<Conversation> updateGroup(int id,
+      {String? name, String? announcement, bool? inviteConfirm}) async {
+    final base = await conversationDetail(id);
+    return Conversation(
+      id: base.id,
+      type: base.type,
+      name: name ?? base.name,
+      displayName: name ?? base.displayName,
+      unread: base.unread,
+      members: base.members,
+      ownerPid: 'me',
+      myRole: 'owner',
+      announcement: announcement ?? base.announcement,
+      inviteConfirm: inviteConfirm ?? base.inviteConfirm,
+    );
+  }
+
+  @override
+  Future<Conversation> updateConversationPreferences(
+    int id, {
+    String? nicknameInGroup,
+    String? remark,
+    bool? muted,
+    bool? pinned,
+    bool? savedToContacts,
+    bool? showMemberNicknames,
+  }) async {
+    final base = await conversationDetail(id);
+    return Conversation(
+      id: base.id,
+      type: base.type,
+      name: base.name,
+      displayName: (remark?.isNotEmpty ?? false) ? remark! : base.displayName,
+      unread: base.unread,
+      members: base.members,
+      ownerPid: 'me',
+      myRole: 'owner',
+      myNicknameInGroup: nicknameInGroup ?? base.myNicknameInGroup,
+      remark: remark ?? base.remark,
+      muted: muted ?? base.muted,
+      pinned: pinned ?? base.pinned,
+      savedToContacts: savedToContacts ?? base.savedToContacts,
+      showMemberNicknames: showMemberNicknames ?? base.showMemberNicknames,
+    );
+  }
+
+  @override
+  Future<List<OrgGroup>> orgGroups() async => List.of(_orgGroups);
+
+  @override
+  Future<bool> restricted() async => false;
+
+  @override
+  Future<List<Contact>> whitelist(String token) async => [];
+
+  @override
+  Future<List<OrgGroup>> adminOrgGroups(String token) async =>
+      List.of(_orgGroups);
+
+  @override
+  Future<OrgGroup> adminCreateOrgGroup(String token, String name) async {
+    final g = OrgGroup(
+        id: 30 + _orgGroups.length,
+        name: name,
+        sortOrder: _orgGroups.length + 1);
+    _orgGroups.add(g);
+    return g;
+  }
+
+  @override
+  Future<List<OrgGroup>> adminReorderOrgGroups(
+      String token, List<int> groupIds) async {
+    final byId = {for (final g in _orgGroups) g.id: g};
+    final reordered = [
+      for (var i = 0; i < groupIds.length; i++)
+        if (byId.containsKey(groupIds[i]))
+          OrgGroup(
+            id: byId[groupIds[i]]!.id,
+            name: byId[groupIds[i]]!.name,
+            sortOrder: i + 1,
+            memberCount: byId[groupIds[i]]!.memberCount,
+          ),
+    ];
+    _orgGroups
+      ..clear()
+      ..addAll(reordered);
+    return List.of(_orgGroups);
+  }
+
+  @override
+  Future<List<AdminUser>> adminUsers(String token, {String q = ''}) async =>
+      List.of(_adminUsers);
+
+  @override
+  Future<AdminUser> adminAssignUserGroup(
+      String token, String pid, int? groupId) async {
+    final idx = _adminUsers.indexWhere((u) => u.pid == pid);
+    final old = _adminUsers[idx];
+    final g = _orgGroups.where((x) => x.id == groupId).firstOrNull;
+    final updated = AdminUser(
+      pid: old.pid,
+      name: old.name,
+      chatId: old.chatId,
+      accountHint: old.accountHint,
+      groupId: g?.id,
+      groupName: g?.name,
+    );
+    _adminUsers[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<void> adminDeactivateUser(String token, String pid) async {
+    _adminUsers.removeWhere((u) => u.pid == pid);
+  }
+
   @override
   Future<List<Contact>> contacts(String query) async => [
+        Contact(
+          pid: 'p3',
+          name: '老王',
+          bio: '统筹业务',
+          groupId: 10,
+          groupName: '管理层',
+          groupOrder: 0,
+        ),
         Contact(
           pid: 'p2',
           name: '小张',
           bio: '喜欢简洁设计',
           gender: 'female',
           region: '上海',
+          groupId: 20,
+          groupName: '研发部',
+          groupOrder: 1,
           createdAt: DateTime(2026, 1, 12),
         ),
       ];
@@ -210,9 +373,9 @@ void main() {
         find.descendant(
             of: find.byType(ContactsSheet),
             matching: find.byType(CustomScrollView)),
-        const Offset(0, -220));
+        const Offset(0, -320));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('小张'));
+    await tester.tap(find.text('老王'));
     await tester.pumpAndSettle();
     expect(find.text('创建群聊（1）'), findsOneWidget);
     expect(tester.getBottomRight(find.byType(FilledButton)).dy,
@@ -226,7 +389,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('语音通话'), findsOneWidget);
     expect(find.byTooltip('视频通话'), findsOneWidget);
-    expect(find.byType(AppAvatar), findsOneWidget);
+    // 单聊顶栏 + 对方消息气泡头像（2 个 AppAvatar）
+    expect(find.byType(AppAvatar), findsNWidgets(2));
     expect(
         tester
             .widget<SpringTap>(
@@ -238,8 +402,17 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
     await tester.pumpAndSettle();
     expect(find.text('第一行\n第二行'), findsOneWidget);
+    // 发送我方消息后新增我方右侧头像（共 3 个 AppAvatar）
+    expect(find.byType(AppAvatar), findsNWidgets(3));
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
         isEmpty);
+    // 验证拍摄按钮弹出照片与 15 秒短视频选项
+    await tester.tap(find.byTooltip('拍摄照片或 15 秒视频'));
+    await tester.pumpAndSettle();
+    expect(find.text('拍摄照片'), findsOneWidget);
+    expect(find.text('拍摄视频（15 秒内）'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
     // 消息列表展示区域严格位于输入框上方，滚动时绝不穿过打字框
     final listBottom = tester.getBottomLeft(find.byType(ListView)).dy;
     final inputTop =
@@ -429,6 +602,148 @@ void main() {
     await tester.tap(find.text('撤回消息'));
     await tester.pumpAndSettle();
     expect(find.text('你撤回了一条消息'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Contacts directory follows admin flat group order and AdminScreen manages groups & users',
+      (tester) async {
+    await openList(tester);
+    // 通讯录严格按管理员扁平顺序分组（管理层在研发部之前）
+    await tester.tap(find.text('通讯录'));
+    await tester.pumpAndSettle();
+    expect(find.text('管理层 · 1'), findsOneWidget);
+    expect(find.text('研发部 · 1'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('管理层 · 1')).dy,
+      lessThan(tester.getTopLeft(find.text('研发部 · 1')).dy),
+    );
+
+    // 打开企业管理员设置并验证创建分组、顺序调整、员工指派分组与注销用户
+    final store = await fixtureStore();
+    final api = FixtureApi(store);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: AdminScreen(api: api),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'secret-admin');
+    await tester.tap(find.text('验证并进入管理'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('管理层'), findsOneWidget);
+    expect(find.text('研发部'), findsOneWidget);
+
+    // 添加新分组
+    await tester.enterText(find.byType(TextField), '产品部');
+    await tester.tap(find.text('添加'));
+    await tester.pumpAndSettle();
+    expect(find.text('产品部'), findsOneWidget);
+
+    // 切换至员工管理：修改分组 + 注销用户
+    await tester.tap(find.text('员工管理'));
+    await tester.pumpAndSettle();
+    expect(find.text('小张'), findsOneWidget);
+    expect(find.text('老王'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('注销用户').first);
+    await tester.pumpAndSettle();
+    expect(find.text('确认注销'), findsOneWidget);
+    await tester.tap(find.text('确认注销'));
+    await tester.pumpAndSettle();
+    expect(find.text('小张'), findsNothing);
+    expect(find.text('老王'), findsOneWidget);
+  });
+
+  testWidgets('ChatScreen opens WeChat-style Emoji/Sticker panel and GroupSettingsScreen',
+      (tester) async {
+    await openList(tester);
+    await tester.tap(find.text('产品设计讨论'));
+    await tester.pumpAndSettle();
+
+    // 打开表情与自定义表情包面板，验证最近使用、所有表情及自定义标签页
+    await tester.tap(find.byTooltip('表情与自定义表情包'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近使用'), findsOneWidget);
+    expect(find.text('所有表情'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('自定义表情包'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('添加的表情'), findsOneWidget);
+
+    // 打开群聊更多信息页，验证群成员网格、群名称/公告/二维码/开关/退出群聊
+    await tester.tap(find.byTooltip('群聊信息'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GroupSettingsScreen), findsOneWidget);
+    expect(find.text('群聊名称'), findsOneWidget);
+    expect(find.text('群公告'), findsOneWidget);
+    expect(find.text('群二维码'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('退出群聊'),
+      300,
+      scrollable: find.descendant(
+        of: find.byType(GroupSettingsScreen),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('消息免打扰'), findsOneWidget);
+    expect(find.text('置顶聊天'), findsOneWidget);
+    expect(find.text('清空聊天记录'), findsOneWidget);
+    expect(find.text('退出群聊'), findsOneWidget);
+  });
+
+  testWidgets('ImagePreviewScreen supports full-screen zoom and video bubble plays',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+
+    var videoTapped = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: Scaffold(
+        body: MessageBubble(
+          message: ChatMessage(
+            id: 99,
+            conversationId: 1,
+            senderPid: 'p2',
+            senderName: '林知夏',
+            kind: 'video',
+            content: '12',
+            imageUrl: 'https://wenheblue.cn/oss-img/chat/2026/12/sample.mp4',
+            clientMsgId: 'vid-99',
+            createdAt: DateTime.now(),
+          ),
+          mine: false,
+          group: false,
+          showAvatar: true,
+          onVideoTap: () => videoTapped = true,
+        ),
+      ),
+    ));
+    await tester.pump();
+    // 单聊非群聊也正常渲染左侧头像和视频时长角标
+    expect(find.byType(AppAvatar), findsOneWidget);
+    expect(find.text('0:12'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+    expect(videoTapped, isTrue);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: const ImagePreviewScreen(
+        url: 'https://example.org/test.png',
+        heroTag: 'test-hero',
+      ),
+    ));
+    await tester.pump();
+    final iv = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    expect(iv.maxScale, 8.0);
+    expect(find.text('100%'), findsOneWidget);
+    await tester.tap(find.byTooltip('放大'));
+    await tester.pumpAndSettle();
+    expect(find.text('140%'), findsOneWidget);
+    await tester.tap(find.text('还原'));
+    await tester.pumpAndSettle();
+    expect(find.text('100%'), findsOneWidget);
   });
 
   test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {

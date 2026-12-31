@@ -49,6 +49,24 @@ class OssImageDetectionAndCorsTest {
     }
 
     @Test
+    void detectsVideoMagicBytesAndRejectsNonVideo() {
+        byte[] mp4 = new byte[]{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+        byte[] webm = new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
+        assertThat(OssStorageService.detectVideoFormat(mp4))
+                .isEqualTo(new OssStorageService.ImageFormat("video/mp4", "mp4"));
+        assertThat(OssStorageService.detectVideoFormat(webm))
+                .isEqualTo(new OssStorageService.ImageFormat("video/webm", "webm"));
+        assertThat(OssStorageService.detectVideoFormat("not a video!!".getBytes(StandardCharsets.UTF_8))).isNull();
+
+        OssStorageService svc = new OssStorageService(new BlogProperties());
+        MockMultipartFile spoofed = new MockMultipartFile(
+                "file", "fake.mp4", "video/mp4", "<html>not-a-video</html>".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> svc.uploadChatVideo(spoofed))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("MP4 / MOV / WebM");
+    }
+
+    @Test
     void rejectsSpoofedNonImagePayload() {
         OssStorageService svc = new OssStorageService(new BlogProperties());
         MockMultipartFile spoofed = new MockMultipartFile(

@@ -1,5 +1,6 @@
 package cn.wenheblue.blog.chat.dto;
 
+import cn.wenheblue.blog.image.ImageViews;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
@@ -33,7 +34,15 @@ public final class ChatViews {
             LocalDateTime lastSeenAt,
             String chatId,
             String accountHint,
-            boolean self) { }
+            boolean self,
+            Long groupId,
+            String groupName) {
+        public UserProfileView(String pid, String name, String avatarUrl, String bio, String gender,
+                               String region, LocalDateTime createdAt, LocalDateTime lastSeenAt,
+                               String chatId, String accountHint, boolean self) {
+            this(pid, name, avatarUrl, bio, gender, region, createdAt, lastSeenAt, chatId, accountHint, self, null, null);
+        }
+    }
 
     public record Ticket(String ticket, int expiresInSeconds) { }
 
@@ -42,9 +51,13 @@ public final class ChatViews {
             String name,
             String avatarUrl,
             String role,
-            long lastReadMessageId) {
+            long lastReadMessageId,
+            String groupNickname) {
+        public MemberView(String pid, String name, String avatarUrl, String role, long lastReadMessageId) {
+            this(pid, name, avatarUrl, role, lastReadMessageId, null);
+        }
         public MemberView(String pid, String name, String avatarUrl, String role) {
-            this(pid, name, avatarUrl, role, 0L);
+            this(pid, name, avatarUrl, role, 0L, null);
         }
     }
 
@@ -57,7 +70,53 @@ public final class ChatViews {
             String lastMessage,
             LocalDateTime lastMessageAt,
             long unread,
-            List<MemberView> members) { }
+            List<MemberView> members,
+            String ownerPid,
+            String announcement,
+            LocalDateTime announcementAt,
+            String announcementBy,
+            boolean inviteConfirm,
+            String myRole,
+            String myNicknameInGroup,
+            String remark,
+            boolean muted,
+            boolean pinned,
+            boolean savedToContacts,
+            boolean showMemberNicknames) {
+        public ConversationView(Long id, String type, String name, String displayName, String avatarUrl,
+                                String lastMessage, LocalDateTime lastMessageAt, long unread,
+                                List<MemberView> members) {
+            this(id, type, name, displayName, avatarUrl, lastMessage, lastMessageAt, unread, members,
+                    null, null, null, null, false, "member", null, null, false, false, false, true);
+        }
+    }
+
+    public record StickerView(
+            Long id,
+            String name,
+            String imageUrl,
+            LocalDateTime createdAt) { }
+
+    public record SaveStickerUrlRequest(
+            @NotBlank(message = "图片地址不能为空")
+            @Size(max = 512, message = "图片地址过长") String imageUrl,
+            @Size(max = 60, message = "表情名称不能超过 60 字") String name) { }
+
+    public record UpdateGroupRequest(
+            @Size(max = 80, message = "群名称不能超过 80 字") String name,
+            @Size(max = 500, message = "群公告不能超过 500 字") String announcement,
+            Boolean inviteConfirm) { }
+
+    public record UpdateMemberPrefsRequest(
+            @Size(max = 32, message = "群内昵称不能超过 32 字") String nicknameInGroup,
+            @Size(max = 60, message = "备注不能超过 60 字") String remark,
+            Boolean muted,
+            Boolean pinned,
+            Boolean savedToContacts,
+            Boolean showMemberNicknames) { }
+
+    public record AddGroupMembersRequest(
+            @Size(max = 50, message = "单次添加成员数量超出上限") List<String> memberPids) { }
 
     public record ReplyPreview(
             Long id,
@@ -81,7 +140,16 @@ public final class ChatViews {
             Long replyToId,
             ReplyPreview replyTo,
             boolean recalled,
-            LocalDateTime recalledAt) { }
+            LocalDateTime recalledAt,
+            ImageViews.ImageAssetSummary imageAsset) {
+        public MessageView(Long id, Long conversationId, String senderPid, String senderName,
+                           String senderAvatar, String kind, String content, String imageUrl,
+                           String clientMsgId, LocalDateTime createdAt, Long replyToId,
+                           ReplyPreview replyTo, boolean recalled, LocalDateTime recalledAt) {
+            this(id, conversationId, senderPid, senderName, senderAvatar, kind, content, imageUrl,
+                    clientMsgId, createdAt, replyToId, replyTo, recalled, recalledAt, null);
+        }
+    }
 
     public record MessagePage(
             List<MessageView> messages,
@@ -100,11 +168,45 @@ public final class ChatViews {
             String gender,
             String region,
             LocalDateTime createdAt,
-            LocalDateTime lastSeenAt) {
+            LocalDateTime lastSeenAt,
+            Long groupId,
+            String groupName,
+            int groupOrder) {
+        public WhitelistView(String pid, String name, String avatarUrl, String bio, String gender,
+                             String region, LocalDateTime createdAt, LocalDateTime lastSeenAt) {
+            this(pid, name, avatarUrl, bio, gender, region, createdAt, lastSeenAt, null, null, Integer.MAX_VALUE);
+        }
         public WhitelistView(String pid, String name, LocalDateTime createdAt) {
-            this(pid, name, null, null, null, null, createdAt, null);
+            this(pid, name, null, null, null, null, createdAt, null, null, null, Integer.MAX_VALUE);
         }
     }
+
+    public record OrgGroupView(
+            Long id,
+            String name,
+            int sortOrder,
+            long memberCount) { }
+
+    public record OrgGroupRequest(
+            @NotBlank(message = "分组名称不能为空")
+            @Size(max = 40, message = "分组名称不能超过 40 字") String name) { }
+
+    public record ReorderOrgGroupsRequest(List<Long> groupIds) { }
+
+    public record AssignUserGroupRequest(Long groupId) { }
+
+    public record AdminUserView(
+            String pid,
+            String name,
+            String avatarUrl,
+            String chatId,
+            String accountHint,
+            Long groupId,
+            String groupName,
+            int groupOrder,
+            boolean whitelisted,
+            LocalDateTime createdAt,
+            LocalDateTime lastSeenAt) { }
 
     public record CreateConversationRequest(
             @NotBlank(message = "会话类型不能为空") String type,
@@ -117,10 +219,15 @@ public final class ChatViews {
             @Size(max = 2000, message = "消息内容过长") String content,
             @Size(max = 512, message = "图片地址过长") String imageUrl,
             @NotBlank(message = "缺少客户端消息 ID") @Size(max = 64) String clientMsgId,
-            Long replyToId) {
+            Long replyToId,
+            @Size(max = 36, message = "图片资源 ID 过长") String imageAssetId) {
         public SendMessageRequest(Long conversationId, String kind, String content,
                                   String imageUrl, String clientMsgId) {
-            this(conversationId, kind, content, imageUrl, clientMsgId, null);
+            this(conversationId, kind, content, imageUrl, clientMsgId, null, null);
+        }
+        public SendMessageRequest(Long conversationId, String kind, String content,
+                                  String imageUrl, String clientMsgId, Long replyToId) {
+            this(conversationId, kind, content, imageUrl, clientMsgId, replyToId, null);
         }
     }
 

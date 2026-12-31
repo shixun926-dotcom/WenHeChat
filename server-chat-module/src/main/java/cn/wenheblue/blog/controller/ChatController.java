@@ -10,6 +10,7 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -125,13 +126,21 @@ public class ChatController {
                 .body(new FileSystemResource(file.path()));
     }
 
-    /** 搜索可发起会话的白名单联系人。 */
+    /** 搜索可发起会话的联系人（按管理员分组顺序排序）。 */
     @GetMapping("/contacts")
     public ApiResponse<List<ChatViews.WhitelistView>> contacts(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestParam(required = false) String q) {
         SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
         return ApiResponse.ok(chat.listContacts(user, q));
+    }
+
+    /** 获取管理员配置的通讯录有序分组列表（所有员工只读）。 */
+    @GetMapping("/org-groups")
+    public ApiResponse<List<ChatViews.OrgGroupView>> orgGroups(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.listOrgGroupsForUser(user));
     }
 
     /** 换取 WebSocket 一次性票据。 */
@@ -155,6 +164,102 @@ public class ChatController {
             @Valid @RequestBody ChatViews.CreateConversationRequest request) {
         SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
         return ApiResponse.ok(chat.createConversation(user, request));
+    }
+
+    @GetMapping("/conversations/{id}")
+    public ApiResponse<ChatViews.ConversationView> conversationDetail(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.getConversation(user, id));
+    }
+
+    @PutMapping("/conversations/{id}/group")
+    public ApiResponse<ChatViews.ConversationView> updateGroup(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id,
+            @Valid @RequestBody ChatViews.UpdateGroupRequest request) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.updateGroup(user, id, request));
+    }
+
+    @PutMapping("/conversations/{id}/preferences")
+    public ApiResponse<ChatViews.ConversationView> updateConversationPreferences(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id,
+            @Valid @RequestBody ChatViews.UpdateMemberPrefsRequest request) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.updateMemberPreferences(user, id, request));
+    }
+
+    @PostMapping("/conversations/{id}/members")
+    public ApiResponse<ChatViews.ConversationView> addGroupMembers(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id,
+            @Valid @RequestBody ChatViews.AddGroupMembersRequest request) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.addGroupMembers(user, id, request.memberPids()));
+    }
+
+    @DeleteMapping("/conversations/{id}/members/{pid}")
+    public ApiResponse<ChatViews.ConversationView> removeGroupMember(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id,
+            @PathVariable String pid) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.removeGroupMember(user, id, pid));
+    }
+
+    @PostMapping("/conversations/{id}/clear")
+    public ApiResponse<ChatViews.ConversationView> clearConversationHistory(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.clearConversationHistory(user, id));
+    }
+
+    @PostMapping("/conversations/{id}/leave")
+    public ApiResponse<Void> leaveGroup(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        chat.leaveGroup(user, id);
+        return ApiResponse.ok(null);
+    }
+
+    /* ---------- 用户自定义表情包 ---------- */
+
+    @GetMapping("/stickers")
+    public ApiResponse<List<ChatViews.StickerView>> listStickers(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.listStickers(user));
+    }
+
+    @PostMapping(value = "/stickers", consumes = "multipart/form-data")
+    public ApiResponse<ChatViews.StickerView> uploadSticker(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) String name) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.uploadSticker(user, file, name));
+    }
+
+    @PostMapping("/stickers/from-url")
+    public ApiResponse<ChatViews.StickerView> saveStickerFromUrl(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ChatViews.SaveStickerUrlRequest request) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(chat.saveStickerFromUrl(user, request.imageUrl(), request.name()));
+    }
+
+    @DeleteMapping("/stickers/{id}")
+    public ApiResponse<Void> deleteSticker(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable long id) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        chat.deleteSticker(user, id);
+        return ApiResponse.ok(null);
     }
 
     @GetMapping("/messages")
@@ -200,6 +305,14 @@ public class ChatController {
         return ApiResponse.ok(Map.of("url", chat.uploadImage(user, file)));
     }
 
+    @PostMapping(value = "/video", consumes = "multipart/form-data")
+    public ApiResponse<Map<String, String>> video(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam("file") MultipartFile file) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(Map.of("url", chat.uploadVideo(user, file)));
+    }
+
     /** 检查客户端最新版本（公开只读接口，登录前亦可提示更新）。 */
     @GetMapping("/update")
     public ApiResponse<ChatViews.UpdateCheck> checkUpdate(
@@ -239,5 +352,72 @@ public class ChatController {
     public ApiResponse<List<ChatViews.WhitelistView>> listWhitelist(
             @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken) {
         return ApiResponse.ok(chat.listWhitelist(adminToken));
+    }
+
+    /* ---------- 管理端：企业通讯录有序分组 & 员工管理（分组指派 / 注销用户） ---------- */
+
+    @GetMapping("/admin/org-groups")
+    public ApiResponse<List<ChatViews.OrgGroupView>> adminListOrgGroups(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken) {
+        return ApiResponse.ok(chat.listOrgGroups(adminToken));
+    }
+
+    @PostMapping("/admin/org-groups")
+    public ApiResponse<ChatViews.OrgGroupView> adminCreateOrgGroup(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @Valid @RequestBody ChatViews.OrgGroupRequest request) {
+        return ApiResponse.ok(chat.createOrgGroup(adminToken, request.name()));
+    }
+
+    @PutMapping("/admin/org-groups/reorder")
+    public ApiResponse<List<ChatViews.OrgGroupView>> adminReorderOrgGroups(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @RequestBody ChatViews.ReorderOrgGroupsRequest request) {
+        return ApiResponse.ok(chat.reorderOrgGroups(adminToken, request == null ? null : request.groupIds()));
+    }
+
+    @PostMapping("/admin/org-groups/sort-alpha")
+    public ApiResponse<List<ChatViews.OrgGroupView>> adminSortOrgGroupsByInitial(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken) {
+        return ApiResponse.ok(chat.sortOrgGroupsByInitial(adminToken));
+    }
+
+    @PutMapping("/admin/org-groups/{id}")
+    public ApiResponse<ChatViews.OrgGroupView> adminRenameOrgGroup(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @PathVariable long id,
+            @Valid @RequestBody ChatViews.OrgGroupRequest request) {
+        return ApiResponse.ok(chat.renameOrgGroup(adminToken, id, request.name()));
+    }
+
+    @DeleteMapping("/admin/org-groups/{id}")
+    public ApiResponse<Void> adminDeleteOrgGroup(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @PathVariable long id) {
+        chat.deleteOrgGroup(adminToken, id);
+        return ApiResponse.ok(null);
+    }
+
+    @GetMapping("/admin/users")
+    public ApiResponse<List<ChatViews.AdminUserView>> adminListUsers(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @RequestParam(required = false) String q) {
+        return ApiResponse.ok(chat.listAdminUsers(adminToken, q));
+    }
+
+    @PutMapping("/admin/users/{pid}/group")
+    public ApiResponse<ChatViews.AdminUserView> adminAssignUserGroup(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @PathVariable String pid,
+            @RequestBody(required = false) ChatViews.AssignUserGroupRequest request) {
+        return ApiResponse.ok(chat.assignUserGroup(adminToken, pid, request == null ? null : request.groupId()));
+    }
+
+    @DeleteMapping("/admin/users/{pid}")
+    public ApiResponse<Void> adminDeactivateUser(
+            @RequestHeader(value = ADMIN_HEADER, required = false) String adminToken,
+            @PathVariable String pid) {
+        chat.deactivateUser(adminToken, pid);
+        return ApiResponse.ok(null);
     }
 }

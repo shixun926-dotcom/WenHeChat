@@ -7,6 +7,9 @@ class Contact {
   final String? region;
   final DateTime? createdAt;
   final DateTime? lastSeenAt;
+  final int? groupId;
+  final String? groupName;
+  final int groupOrder;
 
   Contact({
     required this.pid,
@@ -17,6 +20,9 @@ class Contact {
     this.region,
     this.createdAt,
     this.lastSeenAt,
+    this.groupId,
+    this.groupName,
+    this.groupOrder = 0x7fffffff,
   });
 
   factory Contact.fromJson(Map<String, dynamic> json) {
@@ -27,6 +33,76 @@ class Contact {
       bio: json['bio'] as String?,
       gender: json['gender'] as String?,
       region: json['region'] as String?,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+      lastSeenAt: DateTime.tryParse(json['lastSeenAt'] as String? ?? ''),
+      groupId: (json['groupId'] as num?)?.toInt(),
+      groupName: json['groupName'] as String?,
+      groupOrder: (json['groupOrder'] as num?)?.toInt() ?? 0x7fffffff,
+    );
+  }
+}
+
+class OrgGroup {
+  final int id;
+  final String name;
+  final int sortOrder;
+  final int memberCount;
+
+  OrgGroup({
+    required this.id,
+    required this.name,
+    required this.sortOrder,
+    this.memberCount = 0,
+  });
+
+  factory OrgGroup.fromJson(Map<String, dynamic> json) {
+    return OrgGroup(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: json['name'] as String? ?? '',
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+      memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AdminUser {
+  final String pid;
+  final String name;
+  final String? avatarUrl;
+  final String chatId;
+  final String? accountHint;
+  final int? groupId;
+  final String? groupName;
+  final int groupOrder;
+  final bool whitelisted;
+  final DateTime? createdAt;
+  final DateTime? lastSeenAt;
+
+  AdminUser({
+    required this.pid,
+    required this.name,
+    this.avatarUrl,
+    this.chatId = '',
+    this.accountHint,
+    this.groupId,
+    this.groupName,
+    this.groupOrder = 0x7fffffff,
+    this.whitelisted = false,
+    this.createdAt,
+    this.lastSeenAt,
+  });
+
+  factory AdminUser.fromJson(Map<String, dynamic> json) {
+    return AdminUser(
+      pid: json['pid'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      avatarUrl: json['avatarUrl'] as String?,
+      chatId: json['chatId'] as String? ?? '',
+      accountHint: json['accountHint'] as String?,
+      groupId: (json['groupId'] as num?)?.toInt(),
+      groupName: json['groupName'] as String?,
+      groupOrder: (json['groupOrder'] as num?)?.toInt() ?? 0x7fffffff,
+      whitelisted: json['whitelisted'] == true,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
       lastSeenAt: DateTime.tryParse(json['lastSeenAt'] as String? ?? ''),
     );
@@ -45,6 +121,8 @@ class UserProfile {
   final String chatId;
   final String? accountHint;
   final bool self;
+  final int? groupId;
+  final String? groupName;
 
   UserProfile({
     required this.pid,
@@ -58,6 +136,8 @@ class UserProfile {
     this.chatId = '',
     this.accountHint,
     this.self = false,
+    this.groupId,
+    this.groupName,
   });
 
   String get displayChatId {
@@ -93,6 +173,8 @@ class UserProfile {
       chatId: json['chatId'] as String? ?? '',
       accountHint: json['accountHint'] as String?,
       self: json['self'] == true,
+      groupId: (json['groupId'] as num?)?.toInt(),
+      groupName: json['groupName'] as String?,
     );
   }
 }
@@ -103,6 +185,7 @@ class Member {
   final String? avatarUrl;
   final String role;
   final int lastReadMessageId;
+  final String? groupNickname;
 
   Member({
     required this.pid,
@@ -110,15 +193,20 @@ class Member {
     this.avatarUrl,
     required this.role,
     this.lastReadMessageId = 0,
+    this.groupNickname,
   });
 
-  Member copyWith({int? lastReadMessageId}) {
+  String get displayName =>
+      (groupNickname?.trim().isNotEmpty ?? false) ? groupNickname!.trim() : name;
+
+  Member copyWith({int? lastReadMessageId, String? groupNickname}) {
     return Member(
       pid: pid,
       name: name,
       avatarUrl: avatarUrl,
       role: role,
       lastReadMessageId: lastReadMessageId ?? this.lastReadMessageId,
+      groupNickname: groupNickname ?? this.groupNickname,
     );
   }
 
@@ -129,6 +217,7 @@ class Member {
       avatarUrl: json['avatarUrl'] as String?,
       role: json['role'] as String? ?? 'member',
       lastReadMessageId: (json['lastReadMessageId'] as num?)?.toInt() ?? 0,
+      groupNickname: json['groupNickname'] as String?,
     );
   }
 }
@@ -143,6 +232,18 @@ class Conversation {
   final DateTime? lastMessageAt;
   final int unread;
   final List<Member> members;
+  final String? ownerPid;
+  final String? announcement;
+  final DateTime? announcementAt;
+  final String? announcementBy;
+  final bool inviteConfirm;
+  final String myRole;
+  final String? myNicknameInGroup;
+  final String? remark;
+  final bool muted;
+  final bool pinned;
+  final bool savedToContacts;
+  final bool showMemberNicknames;
 
   Conversation({
     required this.id,
@@ -154,7 +255,22 @@ class Conversation {
     this.lastMessageAt,
     required this.unread,
     required this.members,
+    this.ownerPid,
+    this.announcement,
+    this.announcementAt,
+    this.announcementBy,
+    this.inviteConfirm = false,
+    this.myRole = 'member',
+    this.myNicknameInGroup,
+    this.remark,
+    this.muted = false,
+    this.pinned = false,
+    this.savedToContacts = false,
+    this.showMemberNicknames = true,
   });
+
+  bool isOwner(String myPid) =>
+      type == 'group' && (myRole == 'owner' || ownerPid == myPid);
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
     return Conversation(
@@ -169,6 +285,58 @@ class Conversation {
       members: (json['members'] as List<dynamic>? ?? [])
           .map((e) => Member.fromJson(e as Map<String, dynamic>))
           .toList(),
+      ownerPid: json['ownerPid'] as String?,
+      announcement: json['announcement'] as String?,
+      announcementAt: DateTime.tryParse(json['announcementAt'] as String? ?? ''),
+      announcementBy: json['announcementBy'] as String?,
+      inviteConfirm: json['inviteConfirm'] == true,
+      myRole: json['myRole'] as String? ?? 'member',
+      myNicknameInGroup: json['myNicknameInGroup'] as String?,
+      remark: json['remark'] as String?,
+      muted: json['muted'] == true,
+      pinned: json['pinned'] == true,
+      savedToContacts: json['savedToContacts'] == true,
+      showMemberNicknames: json['showMemberNicknames'] != false,
+    );
+  }
+}
+
+class StickerItem {
+  final int id;
+  final String? name;
+  final String imageUrl;
+  final DateTime? createdAt;
+
+  const StickerItem({
+    required this.id,
+    this.name,
+    required this.imageUrl,
+    this.createdAt,
+  });
+
+  factory StickerItem.fromJson(Map<String, dynamic> json) {
+    return StickerItem(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: json['name'] as String?,
+      imageUrl: json['imageUrl'] as String? ?? '',
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+    );
+  }
+}
+
+class ConversationUpdatedEvent {
+  final int conversationId;
+  final String reason;
+
+  const ConversationUpdatedEvent({
+    required this.conversationId,
+    required this.reason,
+  });
+
+  factory ConversationUpdatedEvent.fromJson(Map<String, dynamic> json) {
+    return ConversationUpdatedEvent(
+      conversationId: (json['conversationId'] as num?)?.toInt() ?? 0,
+      reason: json['reason'] as String? ?? '',
     );
   }
 }
@@ -196,6 +364,8 @@ class ReplyPreview {
   String get displayText {
     if (recalled) return '原消息已撤回';
     if (kind == 'image') return '[图片]';
+    if (kind == 'sticker') return '[动画表情]';
+    if (kind == 'video') return '[视频]';
     if (kind == 'file') return '[文件] $content';
     return content;
   }
@@ -232,6 +402,88 @@ class ReplyPreview {
   }
 }
 
+class ImageAssetSummary {
+  final String imageId;
+  final String status;
+  final String mode;
+  final int width;
+  final int height;
+  final bool originalAvailable;
+  final String? thumbnailUrl;
+  final int? thumbnailWidth;
+  final int? thumbnailHeight;
+  final String? previewUrl;
+  final int? previewWidth;
+  final int? previewHeight;
+  final int? previewSizeBytes;
+  final String? originalUrl;
+  final int? originalSizeBytes;
+  final String? originalSha256;
+  final String? originalFilename;
+
+  const ImageAssetSummary({
+    required this.imageId,
+    required this.status,
+    required this.mode,
+    this.width = 0,
+    this.height = 0,
+    this.originalAvailable = false,
+    this.thumbnailUrl,
+    this.thumbnailWidth,
+    this.thumbnailHeight,
+    this.previewUrl,
+    this.previewWidth,
+    this.previewHeight,
+    this.previewSizeBytes,
+    this.originalUrl,
+    this.originalSizeBytes,
+    this.originalSha256,
+    this.originalFilename,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'imageId': imageId,
+        'status': status,
+        'mode': mode,
+        'width': width,
+        'height': height,
+        'originalAvailable': originalAvailable,
+        'thumbnailUrl': thumbnailUrl,
+        'thumbnailWidth': thumbnailWidth,
+        'thumbnailHeight': thumbnailHeight,
+        'previewUrl': previewUrl,
+        'previewWidth': previewWidth,
+        'previewHeight': previewHeight,
+        'previewSizeBytes': previewSizeBytes,
+        'originalUrl': originalUrl,
+        'originalSizeBytes': originalSizeBytes,
+        'originalSha256': originalSha256,
+        'originalFilename': originalFilename,
+      };
+
+  factory ImageAssetSummary.fromJson(Map<String, dynamic> json) {
+    return ImageAssetSummary(
+      imageId: json['imageId'] as String? ?? '',
+      status: json['status'] as String? ?? 'READY',
+      mode: json['mode'] as String? ?? 'NORMAL',
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      originalAvailable: json['originalAvailable'] == true,
+      thumbnailUrl: json['thumbnailUrl'] as String?,
+      thumbnailWidth: (json['thumbnailWidth'] as num?)?.toInt(),
+      thumbnailHeight: (json['thumbnailHeight'] as num?)?.toInt(),
+      previewUrl: json['previewUrl'] as String?,
+      previewWidth: (json['previewWidth'] as num?)?.toInt(),
+      previewHeight: (json['previewHeight'] as num?)?.toInt(),
+      previewSizeBytes: (json['previewSizeBytes'] as num?)?.toInt(),
+      originalUrl: json['originalUrl'] as String?,
+      originalSizeBytes: (json['originalSizeBytes'] as num?)?.toInt(),
+      originalSha256: json['originalSha256'] as String?,
+      originalFilename: json['originalFilename'] as String?,
+    );
+  }
+}
+
 class ChatMessage {
   final int id;
   final int conversationId;
@@ -241,6 +493,7 @@ class ChatMessage {
   final String kind;
   final String content;
   final String? imageUrl;
+  final ImageAssetSummary? imageAsset;
   final String clientMsgId;
   final DateTime? createdAt;
   final MessageState state;
@@ -258,6 +511,7 @@ class ChatMessage {
     required this.kind,
     required this.content,
     this.imageUrl,
+    this.imageAsset,
     required this.clientMsgId,
     this.createdAt,
     this.state = MessageState.sent,
@@ -268,7 +522,7 @@ class ChatMessage {
   });
 
   bool canRecallNow({String? myPid, DateTime? now}) {
-    if (recalled || state != MessageState.sent || id <= 0) return false;
+    if (recalled || kind == 'system' || state != MessageState.sent || id <= 0) return false;
     if (myPid != null && senderPid != myPid) return false;
     final created = createdAt;
     if (created == null) return true;
@@ -281,7 +535,11 @@ class ChatMessage {
         ? ''
         : (kind == 'image'
             ? '[图片]'
-            : (kind == 'file' ? '[文件] $content' : content));
+            : (kind == 'sticker'
+                ? '[动画表情]'
+                : (kind == 'video'
+                    ? '[视频]'
+                    : (kind == 'file' ? '[文件] $content' : content))));
     return ReplyPreview(
       id: id,
       senderPid: senderPid,
@@ -297,6 +555,7 @@ class ChatMessage {
     String? senderName,
     String? content,
     String? imageUrl,
+    ImageAssetSummary? imageAsset,
     bool clearImageUrl = false,
     DateTime? createdAt,
     MessageState? state,
@@ -314,6 +573,7 @@ class ChatMessage {
       kind: kind,
       content: content ?? this.content,
       imageUrl: clearImageUrl ? null : (imageUrl ?? this.imageUrl),
+      imageAsset: clearImageUrl ? null : (imageAsset ?? this.imageAsset),
       clientMsgId: clientMsgId,
       createdAt: createdAt ?? this.createdAt,
       state: state ?? this.state,
@@ -333,6 +593,7 @@ class ChatMessage {
         'kind': kind,
         'content': content,
         'imageUrl': imageUrl,
+        'imageAsset': imageAsset?.toJson(),
         'clientMsgId': clientMsgId,
         'createdAt': createdAt?.toIso8601String(),
         'replyToId': replyToId,
@@ -343,6 +604,7 @@ class ChatMessage {
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawReply = json['replyTo'];
+    final rawAsset = json['imageAsset'];
     return ChatMessage(
       id: (json['id'] as num?)?.toInt() ?? 0,
       conversationId: (json['conversationId'] as num?)?.toInt() ?? 0,
@@ -352,6 +614,9 @@ class ChatMessage {
       kind: json['kind'] as String? ?? 'text',
       content: json['content'] as String? ?? '',
       imageUrl: json['imageUrl'] as String?,
+      imageAsset: rawAsset is Map<String, dynamic>
+          ? ImageAssetSummary.fromJson(rawAsset)
+          : null,
       clientMsgId: json['clientMsgId'] as String? ?? '',
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
       replyToId: (json['replyToId'] as num?)?.toInt(),

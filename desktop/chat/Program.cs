@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: System.Reflection.AssemblyVersion("0.4.6.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.4.0")]
 [assembly: System.Reflection.AssemblyTitle("WenHeChat")]
 [assembly: System.Reflection.AssemblyProduct("WenHeChat")]
 
@@ -177,7 +177,7 @@ sealed class ChatWindow : Form
                 req.Timeout = 30000;
                 req.ReadWriteTimeout = 60000;
                 req.AllowAutoRedirect = true;
-                req.UserAgent = "WenHeChat-Updater/0.4.6";
+                req.UserAgent = "WenHeChat-Updater/0.5.4";
                 if (proxy != "") req.Proxy = new WebProxy("http://" + proxy);
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var input = resp.GetResponseStream())
@@ -273,7 +273,7 @@ sealed class ChatWindow : Form
         }
         var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(home, profile),
             new CoreWebView2EnvironmentOptions(options));
-        var view = new WebView2 { Dock = DockStyle.Fill, AllowExternalDrop = false };
+        var view = new WebView2 { Dock = DockStyle.Fill, AllowExternalDrop = true };
         Controls.Add(view);
         try {
             await view.EnsureCoreWebView2Async(env);
@@ -290,7 +290,8 @@ sealed class ChatWindow : Form
             core.PermissionRequested += (s, e) => {
                 bool allowed = e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal)
                     && (e.PermissionKind == CoreWebView2PermissionKind.Camera ||
-                        e.PermissionKind == CoreWebView2PermissionKind.Microphone);
+                        e.PermissionKind == CoreWebView2PermissionKind.Microphone ||
+                        e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead);
                 e.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
             core.WebMessageReceived += async (s, e) => {

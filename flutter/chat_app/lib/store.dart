@@ -50,6 +50,15 @@ class AuthStore {
   String get myGender => _prefs.getString('chat.myGender') ?? '';
   String get myRegion => _prefs.getString('chat.myRegion') ?? '';
   String get lastAccount => _prefs.getString('chat.lastAccount') ?? '';
+  List<String> get recentEmojis =>
+      _prefs.getStringList('chat.recentEmojis') ??
+      const ['😘', '😷', '🥹', '🤭', '😳', '😏', '😭', '😡', '😁', '😄'];
+
+  Future<void> recordRecentEmoji(String emoji) async {
+    final next = [emoji, ...recentEmojis.where((e) => e != emoji)];
+    await _prefs.setStringList(
+        'chat.recentEmojis', next.length > 10 ? next.sublist(0, 10) : next);
+  }
 
   Future<void> setAvatar(String value) async {
     await _prefs.setString('chat.myAvatar', value);

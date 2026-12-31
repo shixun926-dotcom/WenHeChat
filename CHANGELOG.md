@@ -4,6 +4,36 @@
 
 ---
 
+## v0.5.5 · 2026-12-31 — 高清图片分层传输 & 微信风格一体化拍摄
+
+完整发布记录见 [docs/chat-0.5.5.md](docs/chat-0.5.5.md)（高清图片技术文档见 [docs/hd-image-transfer.md](docs/hd-image-transfer.md)）。
+
+- **版本号**：统一升至 **`0.5.5`**（Android `0.5.5+22` / Windows `0.5.5` Build 22），同步部署 Spring Boot 生产服务端并启用 ECS 私有本地存储 `/var/lib/wenhe-blog/images`。
+- **高清图片分层传输（覆盖 `AC-01` – `AC-16`）**：
+  - 后端新增 `image_asset` / `image_variant` / `image_reference` 三表与 `chat_message.image_asset_id`；实现 `POST /api/images`、`GET /api/images/{id}`、`POST /api/images/{id}/sign`、`GET /api/images/{id}/{variant}`。
+  - 原件与衍生图严格分离：`NORMAL` 模式异步生成 `360px` 缩略图与 `2048px` 高清预览（EXIF 摆正、sRGB、保留透明 PNG、彻底剥离 GPS/设备元数据）后删除暂存源件，`/original` 返回 `404`；`ORIGINAL` 模式持久化不可变原始字节并支持按需下载与客户端真实 SHA-256 校验。
+  - 支持私有本地存储（`0700`）与可选私有 OSS、每请求实时鉴权、魔数白名单 + 解压炸弹拦截、幂等键与 `409` 冲突保护、`ETag`/`304`、`Range`/`206`/`416`、有界工作池租约恢复及多引用撤回隔离与孤儿 GC。
+  - Windows 与 Android 双端新增「原图」开关（原图模式零 Canvas 重绘直传）、实时上传/处理进度与重试、聊天列表仅请求带鉴权 `/thumbnail`（等比占位）、看图器先载 `/preview` 并仅在 `originalAvailable=true` 时显示「查看原图 (大小)」按钮。
+- **微信风格一体化拍摄（单点拍照，长按 15 秒摄像）**：
+  - **Windows 桌面端**：移除模式切换栏，统一为单个带 SVG 绿色环形进度条的快门——轻触（< 260ms）拍高清照片（发前可勾选原图），长按录制最长 15 秒短视频、松手即止。
+  - **Android 客户端**：新增原生 Kotlin `CameraCaptureActivity`（纯 Android SDK Camera2 + MediaRecorder），点击拍摄直达全屏取景页，单点拍照、长按震动反馈并驱动 60fps 绿色环形进度条录制 15 秒内 MP4 短视频，支持前后翻转与发前预览。
+- **验证**：后端 `mvn clean package` **49/49 通过**（含 `HdImageTransferAcceptanceTest` 全量 `AC-01`–`AC-16`）；Windows `node --check` 与无头 Edge CDP 网络隔离/SHA-256 审计 0 报错；Flutter `flutter test --no-pub` **28 通过 / 1 跳过 / 0 失败**，Release APK 构建与线上部署验收全部通过。
+
+---
+
+## v0.5.0 – v0.5.4 · 2026-12-30 — 企业分组管理、微信式表情/群聊增强、PC 自由布局看图器与音视频拍摄
+
+完整分版记录见 [v0.4.7](docs/chat-0.4.7.md)、[v0.5.0](docs/chat-0.5.0.md)、[v0.5.1](docs/chat-0.5.1.md)、[v0.5.2](docs/chat-0.5.2.md)、[v0.5.3](docs/chat-0.5.3.md)、[v0.5.4](docs/chat-0.5.4.md)。
+
+- **`v0.5.4`**：修复 Android 单聊不显示头像与全屏图片无法放大问题；双端移除低质强压缩；新增高清拍照与 15 秒内短视频消息及双端独立视频播放器。
+- **`v0.5.3`**：Windows 支持自由拖动调节侧栏与输入区占比、专业看图器（滚轮缩放/拖拽/1:1/旋转/翻图）、完整右键菜单（复制/放大阅读/转发/多选/粘贴图文）与表情包上传修复。
+- **`v0.5.2`**：新增微信风格表情面板与云端自定义表情包；群聊支持群公告、群二维码、群昵称、置顶/免打扰、邀请确认与右侧成员抽屉。
+- **`v0.5.1`**：企业分组支持汉语拼音首字母排序；Windows 通讯录切换为微信式右栏联系人详情卡片。
+- **`v0.5.0`**：新增企业管理员设置（扁平有序通讯录分组、员工分组指派与账号注销实时踢下线）。
+- **`v0.4.7`**：Windows PC 端升级为微信 4.0 三栏视觉骨架，支持 Ctrl+V 贴图预览与拖拽直发。
+
+---
+
 ## v0.4.6 · 2026-12-29 — 消息撤回、引用回复、已读回执细化 & 本地消息全文搜索
 
 完整发布记录与校验值见 [docs/chat-0.4.6.md](docs/chat-0.4.6.md)。

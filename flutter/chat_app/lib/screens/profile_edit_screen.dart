@@ -163,6 +163,8 @@ class _ProfileEditScreenState extends State<ProfileEditScreen> {
             lastSeenAt: _profile.lastSeenAt,
             chatId: _profile.chatId,
             accountHint: _profile.accountHint,
+            groupId: _profile.groupId,
+            groupName: _profile.groupName,
             self: true,
           );
         });
@@ -586,6 +588,20 @@ class _ProfileEditScreenState extends State<ProfileEditScreen> {
                         const Icon(Icons.copy_rounded,
                             size: 15, color: AppColors.label3),
                       ],
+                    ),
+                  ),
+                  const Divider(indent: 16, height: 0.5, thickness: 0.5),
+                  _row(
+                    label: '所属分组',
+                    onTap: null,
+                    trailing: Text(
+                      (_profile.groupName?.trim().isNotEmpty ?? false)
+                          ? _profile.groupName!.trim()
+                          : '未分组',
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        color: AppColors.slate500,
+                      ),
                     ),
                   ),
                   const Divider(indent: 16, height: 0.5, thickness: 0.5),

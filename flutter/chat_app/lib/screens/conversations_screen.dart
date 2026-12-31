@@ -47,6 +47,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   StreamSubscription<ChatMessage>? _messageSub;
   StreamSubscription<RecallEvent>? _recallSub;
   StreamSubscription<ReadReceiptEvent>? _readSub;
+  StreamSubscription<void>? _dirSub;
+  StreamSubscription<ConversationUpdatedEvent>? _convSub;
   StreamSubscription<String>? _statusSub;
   StreamSubscription<int>? _openConvSub;
   StreamSubscription<UpdateInfo>? _updateSub;
@@ -62,6 +64,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
   int _tab = 0; // 0: 消息, 1: 通讯录, 2: 我
   List<Conversation> _items = [];
   List<Contact> _contacts = [];
+  List<OrgGroup> _orgGroups = [];
   bool _contactsLoaded = false;
   bool _loadingContacts = false;
   String _contactQuery = '';
@@ -124,15 +127,20 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       _scheduleReload();
       if (!widget.store.alerts ||
           !Platform.isAndroid ||
+          msg.kind == 'system' ||
           msg.senderPid == widget.store.myPid) {
         return;
       }
+      final roomMatch = _items.where((c) => c.id == msg.conversationId);
+      if (roomMatch.isNotEmpty && roomMatch.first.muted) return;
       final visible =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
       if (!visible || msg.conversationId != _openId) {
         final preview = msg.kind == 'image'
             ? '[图片]'
-            : (msg.kind == 'file' ? '[文件]' : '发来一条新消息');
+            : (msg.kind == 'sticker'
+                ? '[动画表情]'
+                : (msg.kind == 'file' ? '[文件]' : '发来一条新消息'));
         ChatSocket.device.invokeMethod('notify', {
           'title': msg.senderName.isEmpty ? 'WenHeChat' : msg.senderName,
           'body': preview,
@@ -146,6 +154,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       _scheduleReload();
     });
     _readSub = socket.readReceipts.listen((_) {
+      _scheduleReload();
+    });
+    _dirSub = socket.directoryUpdates.listen((_) {
+      if (!mounted) return;
+      unawaited(_loadContacts());
+      unawaited(_loadMyProfile());
+    });
+    _convSub = socket.conversationUpdates.listen((_) {
       _scheduleReload();
     });
     _statusSub = socket.status.listen((value) {
@@ -183,12 +199,18 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     if (_loadingContacts || !mounted) return;
     setState(() => _loadingContacts = true);
     try {
-      final list = await api.contacts('');
+      final results = await Future.wait<dynamic>([
+        api.contacts(''),
+        api.orgGroups().catchError((_) => <OrgGroup>[]),
+      ]);
       if (!mounted) return;
+      final list = results[0] as List<Contact>;
+      final groups = results[1] as List<OrgGroup>;
       setState(() {
         _contacts = list
             .where((c) => c.pid != widget.store.myPid)
             .toList();
+        _orgGroups = groups;
         _contactsLoaded = true;
       });
       AppAvatar.precacheAll(context, _contacts.map((c) => c.avatarUrl));
@@ -229,6 +251,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     _messageSub?.cancel();
     _recallSub?.cancel();
     _readSub?.cancel();
+    _dirSub?.cancel();
+    _convSub?.cancel();
     _statusSub?.cancel();
     _openConvSub?.cancel();
     _updateSub?.cancel();
@@ -614,7 +638,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     final convById = {for (final c in _items) c.id: c};
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final totalUnread = _items.fold<int>(0, (sum, c) => sum + c.unread);
+    final totalUnread =
+        _items.fold<int>(0, (sum, c) => sum + (c.muted ? 0 : c.unread));
     final headerTitle = _tab == 0 ? '消息' : (_tab == 1 ? '通讯录' : '我');
 
     return PopScope(
@@ -669,6 +694,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                           if (mounted) {
                             _load();
                             unawaited(_loadMyProfile());
+                            unawaited(_loadContacts());
                             unawaited(_syncNativeAuth());
                           }
                         },
@@ -978,31 +1004,56 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     );
   }
 
-  String _groupKey(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '#';
-    final ch = trimmed.characters.first.toUpperCase();
-    return RegExp(r'^[A-Z]$').hasMatch(ch) ? ch : '#';
-  }
-
   Widget _buildContactsTab(double topPad, double bottomPad) {
     final q = _contactQuery.toLowerCase();
     final filtered = _contacts.where((c) {
       if (q.isEmpty) return true;
-      return [c.name, c.bio, c.region]
+      return [c.name, c.bio, c.region, c.groupName]
           .any((v) => v?.toLowerCase().contains(q) ?? false);
     }).toList();
-    final buckets = <String, List<Contact>>{};
-    for (final c in filtered) {
-      final k = _groupKey(c.name);
-      buckets.putIfAbsent(k, () => []).add(c);
+
+    // 严格按管理员配置的扁平有序分组展示（非层级文件夹）
+    final sections = <({String title, List<Contact> members})>[];
+    final byGroupId = <int, List<Contact>>{};
+    for (final g in _orgGroups) {
+      byGroupId[g.id] = <Contact>[];
     }
-    final keys = buckets.keys.toList()
-      ..sort((a, b) => a == '#'
-          ? 1
-          : b == '#'
-              ? -1
-              : a.compareTo(b));
+    final extraGroups = <int, ({String name, List<Contact> members})>{};
+    final unassigned = <Contact>[];
+    for (final c in filtered) {
+      final gid = c.groupId;
+      if (gid != null && byGroupId.containsKey(gid)) {
+        byGroupId[gid]!.add(c);
+      } else if (gid != null && (c.groupName?.isNotEmpty ?? false)) {
+        extraGroups
+            .putIfAbsent(gid, () => (name: c.groupName!, members: <Contact>[]))
+            .members
+            .add(c);
+      } else {
+        unassigned.add(c);
+      }
+    }
+    for (final g in _orgGroups) {
+      final list = byGroupId[g.id]!;
+      if (list.isNotEmpty) {
+        sections.add((title: '${g.name} · ${list.length}', members: list));
+      }
+    }
+    for (final extra in extraGroups.values) {
+      if (extra.members.isNotEmpty) {
+        sections.add((
+          title: '${extra.name} · ${extra.members.length}',
+          members: extra.members,
+        ));
+      }
+    }
+    if (unassigned.isNotEmpty) {
+      final label = _orgGroups.isNotEmpty || extraGroups.isNotEmpty
+          ? '未分组'
+          : '全部联系人';
+      sections.add((title: '$label · ${unassigned.length}', members: unassigned));
+    }
+
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
       borderSide: BorderSide.none,
@@ -1019,7 +1070,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             controller: _contactSearchController,
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              hintText: '搜索联系人、签名或地区',
+              hintText: '搜索联系人、分组、签名或地区',
               fillColor: AppColors.fill2,
               border: border,
               enabledBorder: border,
@@ -1034,7 +1085,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             ),
           ),
           const SizedBox(height: 12),
-          if (q.isEmpty)
+          if (q.isEmpty) ...[
             Container(
               decoration: BoxDecoration(
                 color: AppColors.card,
@@ -1078,6 +1129,88 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                 ),
               ),
             ),
+            if (_items.any((c) => c.type == 'group' && c.savedToContacts)) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
+                child: Text(
+                  '群聊 · ${_items.where((c) => c.type == 'group' && c.savedToContacts).length}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.slate500,
+                  ),
+                ),
+              ),
+              Container(
+                decoration: BoxDecoration(
+                  color: AppColors.card,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: AppColors.line2, width: 0.6),
+                  boxShadow: AppColors.softShadow,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    for (final entry in _items
+                        .where((c) => c.type == 'group' && c.savedToContacts)
+                        .toList()
+                        .asMap()
+                        .entries) ...[
+                      if (entry.key > 0)
+                        const Divider(indent: 72, height: 0.5, thickness: 0.5),
+                      SpringTap(
+                        onTap: () => _open(entry.value),
+                        pressedScale: 0.985,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 11),
+                          child: Row(
+                            children: [
+                              AppAvatar(
+                                name: entry.value.displayName,
+                                imageUrl: entry.value.avatarUrl,
+                                size: 46,
+                                isGroup: true,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      entry.value.displayName.isEmpty
+                                          ? '群聊'
+                                          : entry.value.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${entry.value.members.length} 位成员',
+                                      style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppColors.slate500),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded,
+                                  size: 19, color: AppColors.label3),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
           if (_loadingContacts && !_contactsLoaded)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 32),
@@ -1099,11 +1232,11 @@ class _ConversationsScreenState extends State<ConversationsScreen>
               ),
             )
           else
-            for (final k in keys) ...[
+            for (final sec in sections) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
                 child: Text(
-                  k,
+                  sec.title,
                   style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -1121,11 +1254,11 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
-                    for (var i = 0; i < buckets[k]!.length; i++) ...[
+                    for (var i = 0; i < sec.members.length; i++) ...[
                       if (i > 0)
                         const Divider(
                             indent: 72, height: 0.5, thickness: 0.5),
-                      _buildContactDirectoryRow(buckets[k]![i]),
+                      _buildContactDirectoryRow(sec.members[i]),
                     ],
                   ],
                 ),
@@ -1154,6 +1287,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
             initialBio: c.bio,
             initialGender: c.gender,
             initialRegion: c.region,
+            initialGroupName: c.groupName,
             initialCreatedAt: c.createdAt,
             initialLastSeenAt: c.lastSeenAt,
           ),
@@ -1706,7 +1840,8 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       onTap: () => _open(item),
       pressedScale: 0.985,
       pressedOpacity: 0.80,
-      child: Padding(
+      child: Container(
+        color: item.pinned ? const Color(0x0D007AFF) : Colors.transparent,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         child: Row(
           children: [
@@ -1723,17 +1858,36 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          item.displayName.isEmpty ? '未命名会话' : item.displayName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16.5,
-                            letterSpacing: -0.25,
-                            fontWeight:
-                                unread > 0 ? FontWeight.w700 : FontWeight.w600,
-                            color: AppColors.ink,
-                          ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                item.displayName.isEmpty
+                                    ? '未命名会话'
+                                    : item.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16.5,
+                                  letterSpacing: -0.25,
+                                  fontWeight: unread > 0 && !item.muted
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                            ),
+                            if (item.pinned) ...[
+                              const SizedBox(width: 4),
+                              const Icon(Icons.push_pin_rounded,
+                                  size: 13, color: AppColors.accentText),
+                            ],
+                            if (item.muted) ...[
+                              const SizedBox(width: 4),
+                              const Icon(Icons.notifications_off_outlined,
+                                  size: 13.5, color: AppColors.label3),
+                            ],
+                          ],
                         ),
                       ),
                       if (item.lastMessageAt != null) ...[
@@ -1766,36 +1920,46 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                       ),
                       if (unread > 0) ...[
                         const SizedBox(width: 8),
-                        Container(
-                          constraints: const BoxConstraints(minWidth: 22),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [AppColors.accent, AppColors.accentFill],
+                        if (item.muted)
+                          Container(
+                            width: 9,
+                            height: 9,
+                            decoration: const BoxDecoration(
+                              color: AppColors.slate400,
+                              shape: BoxShape.circle,
                             ),
-                            borderRadius: BorderRadius.circular(999),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x380071EC),
-                                blurRadius: 8,
-                                offset: Offset(0, 2),
+                          )
+                        else
+                          Container(
+                            constraints: const BoxConstraints(minWidth: 22),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [AppColors.accent, AppColors.accentFill],
                               ),
-                            ],
+                              borderRadius: BorderRadius.circular(999),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x380071EC),
+                                  blurRadius: 8,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              unread > 99 ? '99+' : '$unread',
+                              semanticsLabel: '$unread 条未读消息',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  height: 1.35,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white),
+                            ),
                           ),
-                          child: Text(
-                            unread > 99 ? '99+' : '$unread',
-                            semanticsLabel: '$unread 条未读消息',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                fontSize: 12,
-                                height: 1.35,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white),
-                          ),
-                        ),
                       ],
                     ],
                   ),

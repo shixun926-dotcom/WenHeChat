@@ -129,6 +129,12 @@ class LocalMessageStore {
     _scheduleFlush();
   }
 
+  void clearConversation(int convId) {
+    if (_byConv.remove(convId) != null) {
+      _scheduleFlush();
+    }
+  }
+
   void markRecalled(int convId, int messageId, DateTime? recalledAt) {
     final map = _byConv[convId];
     if (map == null) return;
@@ -178,10 +184,14 @@ class LocalMessageStore {
       final map = _byConv[cid];
       if (map == null) continue;
       for (final msg in map.values) {
-        if (msg.id <= 0 || msg.recalled) continue;
+        if (msg.id <= 0 || msg.recalled || msg.kind == 'system') continue;
         final text = msg.kind == 'image'
             ? '[图片] ${msg.content}'
-            : (msg.kind == 'file' ? '[文件] ${msg.content}' : msg.content);
+            : (msg.kind == 'sticker'
+                ? '[动画表情]'
+                : (msg.kind == 'video'
+                    ? '[视频]'
+                    : (msg.kind == 'file' ? '[文件] ${msg.content}' : msg.content)));
         final hay = '${text.toLowerCase()} ${msg.senderName.toLowerCase()}';
         var matched = true;
         for (final token in tokens) {

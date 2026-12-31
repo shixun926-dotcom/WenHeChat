@@ -242,7 +242,10 @@ class _ContactsSheetState extends State<ContactsSheet> {
 
   Widget _buildContactTile(Contact contact) {
     final selected = _selected.contains(contact.pid);
-    final joinLabel = Fmt.joinDate(contact.createdAt);
+    final groupLabel = contact.groupName?.trim() ?? '';
+    final joinLabel = groupLabel.isNotEmpty
+        ? groupLabel
+        : Fmt.joinDate(contact.createdAt);
     return SpringTap(
       onTap: widget.multi
           ? () => _toggle(contact.pid)

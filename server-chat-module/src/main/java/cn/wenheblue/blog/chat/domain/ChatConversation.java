@@ -15,6 +15,10 @@ public class ChatConversation {
     private String name;
     private String ownerPid;
     private String pairKey;
+    private String announcement;
+    private LocalDateTime announcementAt;
+    private String announcementBy;
+    private Integer inviteConfirm;
     private String lastMessage;
     private LocalDateTime lastMessageAt;
     private LocalDateTime createdAt;
@@ -30,6 +34,15 @@ public class ChatConversation {
     public void setOwnerPid(String ownerPid) { this.ownerPid = ownerPid; }
     public String getPairKey() { return pairKey; }
     public void setPairKey(String pairKey) { this.pairKey = pairKey; }
+    public String getAnnouncement() { return announcement; }
+    public void setAnnouncement(String announcement) { this.announcement = announcement; }
+    public LocalDateTime getAnnouncementAt() { return announcementAt; }
+    public void setAnnouncementAt(LocalDateTime announcementAt) { this.announcementAt = announcementAt; }
+    public String getAnnouncementBy() { return announcementBy; }
+    public void setAnnouncementBy(String announcementBy) { this.announcementBy = announcementBy; }
+    public Integer getInviteConfirm() { return inviteConfirm; }
+    public void setInviteConfirm(Integer inviteConfirm) { this.inviteConfirm = inviteConfirm; }
+    public boolean isInviteConfirmEnabled() { return inviteConfirm != null && inviteConfirm != 0; }
     public String getLastMessage() { return lastMessage; }
     public void setLastMessage(String lastMessage) { this.lastMessage = lastMessage; }
     public LocalDateTime getLastMessageAt() { return lastMessageAt; }

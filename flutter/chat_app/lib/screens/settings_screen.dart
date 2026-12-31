@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../chat_socket.dart';
 import '../config.dart';
-import '../models.dart';
 import '../theme.dart';
 import '../utils/ui.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/update_dialog.dart';
+import 'admin_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.api, required this.socket});
@@ -24,11 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
   late final proxy = TextEditingController(text: widget.api.store.proxy);
   late bool alerts = widget.api.store.alerts;
-  final key = TextEditingController();
-  final account = TextEditingController();
   bool busy = false;
-  bool? restricted;
-  List<Contact>? allowed;
   bool _notifPermitted = true;
   bool _ignoringBattery = true;
   bool _bgConnected = false;
@@ -84,9 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    for (final field in [proxy, key, account]) {
-      field.dispose();
-    }
+    proxy.dispose();
     super.dispose();
   }
 
@@ -158,37 +152,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     } else {
       showAppSnack(context, '已是最新版本 v${AppConfig.version}');
     }
-  }
-
-  Future<void> refresh() async {
-    restricted = await widget.api.restricted();
-    final items = await widget.api.whitelist(key.text.trim());
-    if (mounted) setState(() => allowed = items);
-  }
-
-  Future<void> revoke(Contact item) async {
-    final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-              title: const Text('移出白名单'),
-              content: Text('确定移除「${item.name}」？'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('取消')),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.redFill,
-                    minimumSize: const Size(84, 42),
-                  ),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('移除'),
-                ),
-              ],
-            ));
-    if (!mounted || ok != true) return;
-    await widget.api.authorize(key.text.trim(), item.pid, remove: true);
-    await refresh();
   }
 
   Widget _iconBadge(IconData icon) => Container(
@@ -557,89 +520,48 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
           const SizedBox(height: 14),
           _card(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Theme(
-              data: Theme.of(context)
-                  .copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: const EdgeInsets.only(top: 10, bottom: 10),
-                title: const Text('授权管理',
-                    style: TextStyle(
-                        fontSize: 15.5, fontWeight: FontWeight.w500)),
-                leading: _iconBadge(Icons.admin_panel_settings_outlined),
-                onExpansionChanged: (open) {
-                  if (!open) {
-                    key.clear();
-                    setState(() => allowed = null);
-                  }
-                },
-                children: [
-                  TextField(
-                    controller: key,
-                    obscureText: true,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    onChanged: (_) => setState(() => allowed = null),
-                    decoration: const InputDecoration(
-                      labelText: '管理员令牌',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(124, 42)),
-                      onPressed: busy ? null : () => run(refresh),
-                      child: const Text('查看白名单'),
-                    ),
-                  ),
-                  if (allowed != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      restricted == true ? '仅限白名单成员' : '当前开放注册用户',
-                      style: const TextStyle(
-                          fontSize: 12.5, color: AppColors.slate500),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: account,
-                      decoration: InputDecoration(
-                        labelText: '手机号或邮箱',
-                        suffixIcon: IconButton(
-                          icon: const Icon(Icons.person_add_alt_1_rounded),
-                          tooltip: '添加成员',
-                          onPressed: busy
-                              ? null
-                              : () => run(() async {
-                                    await widget.api.authorize(
-                                        key.text.trim(), account.text.trim());
-                                    if (!mounted) return;
-                                    account.clear();
-                                    await refresh();
-                                  }),
-                        ),
+            padding: EdgeInsets.zero,
+            child: SpringTap(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => AdminScreen(api: widget.api),
+                ),
+              ),
+              pressedScale: 0.985,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    _iconBadge(Icons.admin_panel_settings_outlined),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '管理员设置',
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            '管理通讯录分组顺序、分配员工与注销账号',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.slate500,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    for (final item in allowed!)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(item.name,
-                            style: const TextStyle(
-                                fontSize: 15, fontWeight: FontWeight.w500)),
-                        subtitle: Text(item.pid),
-                        trailing: IconButton(
-                          tooltip: '移出白名单',
-                          icon: const Icon(Icons.person_remove_rounded,
-                              color: AppColors.critText),
-                          onPressed:
-                              busy ? null : () => run(() => revoke(item)),
-                        ),
-                      ),
+                    const Icon(Icons.chevron_right_rounded,
+                        size: 20, color: AppColors.label3),
                   ],
-                ],
+                ),
               ),
             ),
           ),

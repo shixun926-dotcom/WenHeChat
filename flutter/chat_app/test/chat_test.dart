@@ -90,8 +90,8 @@ void main() {
       () async {
     final info = UpdateInfo.fromJson({
       'platform': 'android',
-      'latestVersion': '0.4.6',
-      'latestBuild': 15,
+      'latestVersion': '0.5.4',
+      'latestBuild': 21,
       'force': true,
       'releaseNotes': '新版本说明',
       'downloadUrl': 'https://example.com/WenHeChat.apk',
@@ -102,10 +102,10 @@ void main() {
     expect(info.hasUpdate, isTrue);
     expect(info.force, isTrue);
     expect(info.isNewerThan('0.3.2', 5), isTrue);
-    expect(info.isNewerThan('0.4.5', 14), isTrue);
-    expect(info.isNewerThan('0.4.6', 15), isFalse);
+    expect(info.isNewerThan('0.5.0', 17), isTrue);
+    expect(info.isNewerThan('0.5.4', 21), isFalse);
     expect(info.isNewerThan('0.3.2', 0), isTrue);
-    expect(info.isNewerThan('0.5.0', 0), isFalse);
+    expect(info.isNewerThan('0.6.0', 0), isFalse);
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -118,8 +118,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.4.7',
-          'latestBuild': 16,
+          'latestVersion': '0.5.6',
+          'latestBuild': 23,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -139,11 +139,11 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.4.7');
+    expect(result.latestVersion, '0.5.6');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.4.6'));
-    expect(seen.single, contains('build=15'));
+    expect(seen.single, contains('currentVersion=0.5.5'));
+    expect(seen.single, contains('build=22'));
   });
 
   test('detectImageType infers MIME type from magic bytes and sends proper Content-Type',

@@ -2,8 +2,10 @@ package cn.wenheblue.blog.ws;
 
 import cn.wenheblue.blog.chat.ChatPushService;
 import cn.wenheblue.blog.chat.ChatService;
+import cn.wenheblue.blog.chat.event.ChatConversationUpdatedEvent;
 import cn.wenheblue.blog.chat.event.ChatMessageCreatedEvent;
 import cn.wenheblue.blog.chat.event.ChatMessageRecalledEvent;
+import cn.wenheblue.blog.chat.event.ChatOrgChangedEvent;
 import cn.wenheblue.blog.chat.event.ChatReadEvent;
 import cn.wenheblue.blog.chat.event.ChatUpdateEvent;
 import cn.wenheblue.blog.config.BlogProperties;
@@ -220,6 +222,39 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         frame.put("readerName", event.readerName());
         frame.put("lastReadMessageId", event.lastReadMessageId());
         broadcast(event.memberPids(), frame);
+    }
+
+    @TransactionalEventListener
+    public void onConversationUpdated(ChatConversationUpdatedEvent event) {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "conversation_updated");
+        frame.put("conversationId", event.conversationId());
+        frame.put("reason", event.reason());
+        broadcast(event.memberPids(), frame);
+    }
+
+    @TransactionalEventListener
+    public void onOrgChanged(ChatOrgChangedEvent event) {
+        Map<String, Object> frame = Map.of("type", "directory_updated");
+        String json;
+        try {
+            json = mapper.writeValueAsString(frame);
+        } catch (Exception e) {
+            return;
+        }
+        for (WebSocketSession session : sessions.keySet()) {
+            if (!session.isOpen()) {
+                sessions.remove(session);
+                continue;
+            }
+            synchronized (session) {
+                try {
+                    session.sendMessage(new TextMessage(json));
+                } catch (IOException e) {
+                    sessions.remove(session);
+                }
+            }
+        }
     }
 
     /** 不直接引用 DTO record 类型，避免 handler 与 DTO 强耦合时 Jackson 序列化歧义。 */

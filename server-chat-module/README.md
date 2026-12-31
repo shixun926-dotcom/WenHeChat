@@ -1,11 +1,12 @@
-# 服务端聊天核心模块（源码摘录）
+# 服务端聊天与高清图片核心模块（源码摘录）
 
-本目录收录 **WenHeChat** 在宿主 Spring Boot 3.5 项目（`cn.wenheblue.blog`）中的全部聊天核心源码、表结构与单元测试，便于独立阅读、审计与二次集成：
+本目录收录 **WenHeChat** 在宿主 Spring Boot 3.5 项目（`cn.wenheblue.blog`）中的全部聊天与高清图片分层传输核心源码、表结构与单元测试，便于独立阅读、审计与二次集成：
 
-- `schema-chat.sql`：6 张 `chat_*` MySQL 建表脚本（含 `chat_push_device`、`game_user` 资料扩展列及 `v0.4.6` `chat_message` `reply_to_id` / `recalled_at` 迁移语句，幂等可执行）。
-- `src/main/java/cn/wenheblue/blog/chat/`：`ChatService`、`ApnsClient`、`ChatPushService`、`ChatUpdateService`、实体、Mapper、DTO 与事件（含 `ChatMessageCreatedEvent`、`ChatMessageRecalledEvent`、`ChatReadEvent`、`ChatUpdateEvent`）。
-- `src/main/java/cn/wenheblue/blog/controller/ChatController.java`：聊天 REST 接口（准入、资料、ICE、推送设备注册/注销、附件上传/下载、联系人、票据、会话、消息、引用回复、2 分钟撤回 `POST /api/chat/messages/{id}/recall`、已读游标、图片、白名单管理与版本更新检查/发布 `GET /api/chat/update` / `POST /api/chat/admin/release`）。
-- `src/main/java/cn/wenheblue/blog/ws/ChatWebSocketHandler.java` 与 `ChatCalls.java`：WebSocket 实时推送（`message` / `recall` / `read` / `update` / `revoked`）、心跳、单节点通话信令与离线 VoIP 唤醒重放。
-- `src/test/`：集成测试（含撤回、引用回复与细化已读回执测试）、APNs/Push 测试、CORS/魔数图片检测测试、版本更新服务测试与多设备通话信令测试。
+- `schema-chat.sql`：8 张 `chat_*` 与 3 张 `image_*` MySQL 建表及增量迁移脚本（含 `chat_org_group`、`chat_sticker`、`image_asset`、`image_variant`、`image_reference` 与 `chat_message.image_asset_id`，幂等可执行）。
+- `src/main/java/cn/wenheblue/blog/chat/`：`ChatService`、`ApnsClient`、`ChatPushService`、`ChatUpdateService`、实体、Mapper、DTO 与事件（含企业分组、云端表情包、群聊设置、2 分钟撤回、已读回执与更新广播）。
+- `src/main/java/cn/wenheblue/blog/image/`：高清图片分层存储与权限模块（`ImageController`、`ImageService`、`ImageProcessingService`、`ImageProcessor`、`ImageAccessPolicy`、`LocalImageObjectStore`、`OssPrivateImageObjectStore` 与实体/Mapper）。
+- `src/main/java/cn/wenheblue/blog/controller/ChatController.java`：聊天 REST 接口（准入、资料、群聊管理、企业分组/注销、云端表情包、音视频、撤回、已读、附件与版本更新）。
+- `src/main/java/cn/wenheblue/blog/ws/ChatWebSocketHandler.java` 与 `ChatCalls.java`：WebSocket 实时推送、心跳、单节点通话信令与离线 VoIP 唤醒重放。
+- `src/test/`：全量测试套件，含 `HdImageTransferAcceptanceTest`（覆盖 `AC-01`–`AC-16`）、`ChatIntegrationTest`、`ApnsAndPushTest`、`ChatUpdateTest`、`OssImageDetectionAndCorsTest` 与 `ChatCallsTest`。
 
-> 本模块依赖宿主站点的账号鉴权（`SiteAuthService`）、对象存储（`OssStorageService`）、配置（`BlogProperties`，含 `blog.chat.update.manifest-path`）与可选 Redis 封装（`RedisStateStore`）。完整的开发、接口协议与部署说明见 [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) 与 [docs/chat-0.4.6.md](../docs/chat-0.4.6.md)。
+> 本模块依赖宿主站点的账号鉴权（`SiteAuthService`）、对象存储（`OssStorageService`）、配置（`BlogProperties`，含 `blog.images.*` 与 `blog.chat.*`）与可选 Redis 封装（`RedisStateStore`）。完整开发与部署说明见 [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md)、[docs/hd-image-transfer.md](../docs/hd-image-transfer.md) 与 [docs/chat-0.5.5.md](../docs/chat-0.5.5.md)。

@@ -9,6 +9,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +26,8 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -31,12 +36,15 @@ class MainActivity : FlutterActivity() {
         private const val REQ_NOTIF_PERM = 826
         private const val REQ_CALL_PERM = 827
         private const val REQ_INSTALL_PERM = 828
+        private const val REQ_CAPTURE = 829
     }
 
     private val worker = Executors.newSingleThreadExecutor()
+    private val mediaWorker = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
     private var picker: MethodChannel.Result? = null
+    private var captureResult: MethodChannel.Result? = null
     private var saveBytes: ByteArray? = null
     private var call: CallWindow? = null
 
@@ -459,6 +467,58 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "captureMedia" -> {
+                    captureResult?.success(null)
+                    captureResult = result
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent(this, CameraCaptureActivity::class.java), REQ_CAPTURE)
+                    } catch (ex: Exception) {
+                        captureResult = null
+                        result.error("camera", "无法启动相机：${ex.message ?: "请重试"}", null)
+                    }
+                }
+                "playVideo" -> {
+                    val url = method.argument<String>("url") ?: ""
+                    val title = method.argument<String>("title") ?: "视频播放"
+                    if (url.isBlank()) {
+                        result.error("video", "视频地址为空", null)
+                    } else {
+                        try {
+                            val intent = Intent(this, VideoPlayerActivity::class.java).apply {
+                                putExtra("url", url)
+                                putExtra("title", title)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (ex: Exception) {
+                            result.error("video", "无法打开视频播放器：${ex.message ?: ""}", null)
+                        }
+                    }
+                }
+                "inspectVideo" -> {
+                    val path = method.argument<String>("path") ?: ""
+                    mediaWorker.execute {
+                        val info = inspectLocalVideo(path)
+                        runOnUiThread { result.success(info) }
+                    }
+                }
+                "videoThumb" -> {
+                    val url = method.argument<String>("url") ?: ""
+                    mediaWorker.execute {
+                        val thumbPath = extractVideoThumb(url)
+                        runOnUiThread { result.success(thumbPath) }
+                    }
+                }
+                "compressLargeImage" -> {
+                    val path = method.argument<String>("path") ?: ""
+                    val maxDim = method.argument<Int>("maxDim") ?: 3200
+                    val quality = method.argument<Int>("quality") ?: 92
+                    mediaWorker.execute {
+                        val outPath = compressLargeImageFile(path, maxDim, quality)
+                        runOnUiThread { result.success(outPath) }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -598,6 +658,25 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (code == REQ_CAPTURE) {
+            val cb = captureResult
+            captureResult = null
+            if (cb != null) {
+                if (status == Activity.RESULT_OK && data != null) {
+                    cb.success(
+                        mapOf(
+                            "kind" to (data.getStringExtra("kind") ?: ""),
+                            "path" to (data.getStringExtra("path") ?: ""),
+                            "original" to data.getBooleanExtra("original", false),
+                            "durationSec" to data.getIntExtra("durationSec", 0)
+                        )
+                    )
+                } else {
+                    cb.success(null)
+                }
+            }
+            return
+        }
         if (code != REQ_FILE) return super.onActivityResult(code, status, data)
         val result = picker ?: return
         val bytes = saveBytes
@@ -641,6 +720,113 @@ class MainActivity : FlutterActivity() {
         return mapOf("name" to name, "bytes" to output.toByteArray())
     }
 
+    private fun sha256Short(input: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(input.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun saveThumbBitmap(bmp: Bitmap, key: String): String? {
+        return try {
+            val dir = File(cacheDir, "vthumbs").apply { mkdirs() }
+            val out = File(dir, "$key.jpg")
+            val maxEdge = 640
+            val w = bmp.width
+            val h = bmp.height
+            val scaled = if (w > maxEdge || h > maxEdge) {
+                val ratio = maxEdge.toFloat() / maxOf(w, h).toFloat()
+                Bitmap.createScaledBitmap(bmp, maxOf(1, (w * ratio).toInt()), maxOf(1, (h * ratio).toInt()), true)
+            } else bmp
+            FileOutputStream(out).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+            }
+            if (scaled !== bmp) scaled.recycle()
+            out.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun inspectLocalVideo(path: String): Map<String, Any?> {
+        val f = File(path)
+        if (!f.isFile) return mapOf("durationSec" to 0, "sizeBytes" to 0L, "thumbPath" to null)
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val thumbPath = frame?.let {
+                val p = saveThumbBitmap(it, "local_${sha256Short("${f.absolutePath}|${f.length()}")}")
+                it.recycle()
+                p
+            }
+            mapOf(
+                "durationSec" to ((durMs + 499L) / 1000L).toInt().coerceAtLeast(if (durMs > 0) 1 else 0),
+                "durationMs" to durMs,
+                "width" to w,
+                "height" to h,
+                "sizeBytes" to f.length(),
+                "thumbPath" to thumbPath
+            )
+        } catch (_: Exception) {
+            mapOf("durationSec" to 0, "sizeBytes" to f.length(), "thumbPath" to null)
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun extractVideoThumb(url: String): String? {
+        if (url.isBlank()) return null
+        val dir = File(cacheDir, "vthumbs").apply { mkdirs() }
+        val key = sha256Short(url)
+        val cached = File(dir, "$key.jpg")
+        if (cached.isFile && cached.length() > 100L) return cached.absolutePath
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                retriever.setDataSource(url, HashMap())
+            } else {
+                retriever.setDataSource(url)
+            }
+            val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val p = saveThumbBitmap(frame, key)
+            frame.recycle()
+            p
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun compressLargeImageFile(path: String, maxDim: Int, quality: Int): String? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).toFloat())
+            val bmp = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(raw, maxOf(1, (raw.width * scale).toInt()), maxOf(1, (raw.height * scale).toInt()), true)
+            } else raw
+            val out = File(cacheDir, "chat_hd_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(out).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(75, 98), fos)
+            }
+            if (bmp !== raw) bmp.recycle()
+            raw.recycle()
+            out.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun onDestroy() {
         stopDmPolling()
         dmReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
@@ -649,6 +835,7 @@ class MainActivity : FlutterActivity() {
         channel = null
         call?.close()
         worker.shutdown()
+        mediaWorker.shutdown()
         super.onDestroy()
     }
 }

@@ -22,6 +22,7 @@ class FriendProfileScreen extends StatefulWidget {
   final String? initialBio;
   final String? initialGender;
   final String? initialRegion;
+  final String? initialGroupName;
   final DateTime? initialCreatedAt;
   final DateTime? initialLastSeenAt;
   final bool fromChat;
@@ -36,6 +37,7 @@ class FriendProfileScreen extends StatefulWidget {
     this.initialBio,
     this.initialGender,
     this.initialRegion,
+    this.initialGroupName,
     this.initialCreatedAt,
     this.initialLastSeenAt,
     this.fromChat = false,
@@ -62,6 +64,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
       bio: widget.initialBio,
       gender: widget.initialGender,
       region: widget.initialRegion,
+      groupName: widget.initialGroupName,
       createdAt: widget.initialCreatedAt,
       lastSeenAt: widget.initialLastSeenAt,
       self: _isSelf,
@@ -375,6 +378,13 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                 ),
                 child: Column(
                   children: [
+                    _infoRow(
+                      '所属分组',
+                      (_profile.groupName?.trim().isNotEmpty ?? false)
+                          ? _profile.groupName!.trim()
+                          : '未分组',
+                    ),
+                    const Divider(indent: 16, height: 0.5, thickness: 0.5),
                     _infoRow('个性签名', bio),
                     const Divider(indent: 16, height: 0.5, thickness: 0.5),
                     _infoRow('地区', region),

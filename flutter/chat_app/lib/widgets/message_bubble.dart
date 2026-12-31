@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api.dart';
+import '../chat_socket.dart';
 import '../models.dart';
 import '../screens/image_preview_screen.dart';
 import '../theme.dart';
@@ -13,7 +15,7 @@ import 'liquid_glass.dart';
 
 /// 单条消息气泡。
 ///
-/// 单聊在顶栏标识对方，群聊为同一人连续发言保留头像列。
+/// 单聊与群聊均在左右两侧展示发送者与本人头像（微信风格），连续发言保留头像列对齐。
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool mine;
@@ -22,8 +24,11 @@ class MessageBubble extends StatelessWidget {
   final bool showName;
   final bool showTime;
   final bool tail;
+  final String? avatarUrlOverride;
+  final String? avatarNameOverride;
   final VoidCallback? onRetry;
   final VoidCallback? onDownload;
+  final VoidCallback? onVideoTap;
   final VoidCallback? onAvatarTap;
   final VoidCallback? onActionMenu;
   final VoidCallback? onReplyTap;
@@ -31,6 +36,9 @@ class MessageBubble extends StatelessWidget {
   final String? readLabel;
   final bool readDone;
   final bool highlighted;
+  final ApiClient? api;
+  final String? serverBaseUrl;
+  final Map<String, String>? authHeaders;
 
   const MessageBubble({
     super.key,
@@ -41,8 +49,11 @@ class MessageBubble extends StatelessWidget {
     this.showName = false,
     this.showTime = true,
     this.tail = true,
+    this.avatarUrlOverride,
+    this.avatarNameOverride,
     this.onRetry,
     this.onDownload,
+    this.onVideoTap,
     this.onAvatarTap,
     this.onActionMenu,
     this.onReplyTap,
@@ -50,6 +61,9 @@ class MessageBubble extends StatelessWidget {
     this.readLabel,
     this.readDone = false,
     this.highlighted = false,
+    this.api,
+    this.serverBaseUrl,
+    this.authHeaders,
   });
 
   String get _imageTag =>
@@ -61,7 +75,46 @@ class MessageBubble extends StatelessWidget {
     if (context.mounted) showAppSnack(context, '已复制消息内容');
   }
 
+  Map<String, String> get _effectiveAuthHeaders =>
+      authHeaders ?? api?.authHeaders ?? const {};
+
+  String _resolveMediaUrl(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    if (s.startsWith('http://') || s.startsWith('https://')) return s;
+    if (api != null) return api!.resolveUrl(s);
+    final base = (serverBaseUrl ?? '').replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return s;
+    return s.startsWith('/') ? '$base$s' : '$base/$s';
+  }
+
   void _openImage(BuildContext context) {
+    final asset = message.imageAsset;
+    if (asset != null) {
+      final previewUrl =
+          _resolveMediaUrl(asset.previewUrl ?? '/api/images/${asset.imageId}/preview');
+      final thumbUrl =
+          _resolveMediaUrl(asset.thumbnailUrl ?? '/api/images/${asset.imageId}/thumbnail');
+      if (!previewUrl.startsWith('http')) return;
+      Navigator.of(context).push(
+        PageRouteBuilder(
+          pageBuilder: (_, __, ___) => ImagePreviewScreen(
+            url: previewUrl,
+            heroTag: _imageTag,
+            imageAsset: asset,
+            thumbnailUrl: thumbUrl,
+            authHeaders: _effectiveAuthHeaders,
+            api: api,
+            serverBaseUrl: serverBaseUrl ?? api?.baseUrl,
+          ),
+          transitionsBuilder: (_, animation, __, child) =>
+              FadeTransition(opacity: animation, child: child),
+          transitionDuration: const Duration(milliseconds: 180),
+          reverseTransitionDuration: const Duration(milliseconds: 140),
+        ),
+      );
+      return;
+    }
     final url = (message.imageUrl ?? '').trim();
     if (!url.startsWith('http')) return;
     Navigator.of(context).push(
@@ -76,8 +129,53 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _buildAvatarSlot() {
+    final displayName = (avatarNameOverride?.trim().isNotEmpty ?? false)
+        ? avatarNameOverride!.trim()
+        : (message.senderName.isEmpty ? (mine ? '我' : '?') : message.senderName);
+    final displayUrl = (avatarUrlOverride?.trim().isNotEmpty ?? false)
+        ? avatarUrlOverride!.trim()
+        : message.senderAvatar;
+    return SizedBox(
+      width: 34,
+      height: 34,
+      child: showAvatar
+          ? SpringTap(
+              onTap: onAvatarTap,
+              pressedScale: 0.90,
+              haptic: true,
+              child: AppAvatar(
+                name: displayName,
+                imageUrl: displayUrl,
+                size: 34,
+              ),
+            )
+          : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (message.kind == 'system') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: AppColors.fill2,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              message.content.isEmpty ? '系统通知' : message.content,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: AppColors.slate500),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (message.recalled) {
       final label = mine
           ? '你撤回了一条消息'
@@ -101,9 +199,12 @@ class MessageBubble extends StatelessWidget {
     }
 
     final time = message.createdAt == null ? '' : Fmt.clock(message.createdAt!);
-    final isImage = message.kind == 'image';
+    final isSticker = message.kind == 'sticker';
+    final isImage = message.kind == 'image' || isSticker;
+    final isVideo = message.kind == 'video';
+    final isMedia = isImage || isVideo;
     final hasReply = message.replyTo != null;
-    final pureImage = isImage && !hasReply;
+    final pureMedia = isMedia && !hasReply;
     final failed = message.state == MessageState.failed;
     final foreground = mine ? AppColors.onPrimary : AppColors.ink;
     final iconColor = mine ? AppColors.onPrimary : AppColors.iconMuted;
@@ -139,6 +240,8 @@ class MessageBubble extends StatelessWidget {
       ]);
     } else if (isImage) {
       body = _buildImage();
+    } else if (isVideo) {
+      body = _buildVideo();
     } else {
       body = Text(
         message.content,
@@ -158,23 +261,23 @@ class MessageBubble extends StatelessWidget {
           )
         : body;
 
+    final maxBubbleW = (MediaQuery.sizeOf(context).width - 118)
+        .clamp(150.0, 520.0)
+        .toDouble();
+
     final bubble = AnimatedContainer(
       duration: const Duration(milliseconds: 260),
-      constraints: BoxConstraints(
-        maxWidth: (MediaQuery.sizeOf(context).width * 0.76)
-            .clamp(0.0, 560.0)
-            .toDouble(),
-      ),
-      padding: pureImage
+      constraints: BoxConstraints(maxWidth: maxBubbleW),
+      padding: pureMedia
           ? EdgeInsets.zero
-          : (isImage
+          : (isMedia
               ? const EdgeInsets.fromLTRB(8, 8, 8, 8)
               : const EdgeInsets.symmetric(horizontal: 15, vertical: 10)),
       decoration: BoxDecoration(
-        color: pureImage
+        color: pureMedia
             ? Colors.transparent
             : (mine ? null : AppColors.card),
-        gradient: !pureImage && mine
+        gradient: !pureMedia && mine
             ? const LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -184,7 +287,7 @@ class MessageBubble extends StatelessWidget {
         borderRadius: radius,
         border: highlighted
             ? Border.all(color: AppColors.accent, width: 2.0)
-            : (pureImage
+            : (pureMedia
                 ? null
                 : Border.all(
                     color: mine
@@ -200,8 +303,8 @@ class MessageBubble extends StatelessWidget {
                   spreadRadius: 1,
                 ),
               ]
-            : (pureImage
-                ? AppColors.softShadow
+            : (pureMedia
+                ? (isSticker ? null : AppColors.softShadow)
                 : (mine
                     ? const [
                         BoxShadow(
@@ -219,31 +322,16 @@ class MessageBubble extends StatelessWidget {
       padding: EdgeInsets.only(
         top: showName ? 6 : 2,
         bottom: tail ? 10 : 2,
-        left: 16,
-        right: 16,
+        left: 12,
+        right: 12,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment:
             mine ? MainAxisAlignment.end : MainAxisAlignment.start,
         children: [
-          if (!mine && group) ...[
-            SizedBox(
-              width: 32,
-              height: 32,
-              child: showAvatar
-                  ? SpringTap(
-                      onTap: onAvatarTap,
-                      pressedScale: 0.90,
-                      haptic: true,
-                      child: AppAvatar(
-                        name: message.senderName,
-                        imageUrl: message.senderAvatar,
-                        size: 32,
-                      ),
-                    )
-                  : null,
-            ),
+          if (!mine) ...[
+            _buildAvatarSlot(),
             const SizedBox(width: 8),
           ],
           Flexible(
@@ -268,15 +356,17 @@ class MessageBubble extends StatelessWidget {
                       ? onRetry
                       : (isImage
                           ? () => _openImage(context)
-                          : message.kind == 'file'
-                              ? onDownload
-                              : null),
+                          : isVideo
+                              ? onVideoTap
+                              : message.kind == 'file'
+                                  ? onDownload
+                                  : null),
                   onLongPress: onActionMenu != null
                       ? () {
                           hapticLight();
                           onActionMenu!();
                         }
-                      : ((!isImage && message.content.isNotEmpty)
+                      : ((!isMedia && message.content.isNotEmpty)
                           ? () {
                               hapticLight();
                               _copyText(context);
@@ -286,7 +376,7 @@ class MessageBubble extends StatelessWidget {
                   pressedOpacity: 0.92,
                   child: AnimatedOpacity(
                     duration: const Duration(milliseconds: 180),
-                    opacity: message.state == MessageState.sending ? 0.72 : 1.0,
+                    opacity: message.state == MessageState.sending ? 0.78 : 1.0,
                     child: bubble,
                   ),
                 ),
@@ -316,6 +406,10 @@ class MessageBubble extends StatelessWidget {
               ],
             ),
           ),
+          if (mine) ...[
+            const SizedBox(width: 8),
+            _buildAvatarSlot(),
+          ],
         ],
       ),
     );
@@ -403,7 +497,8 @@ class MessageBubble extends StatelessWidget {
   }
 
   Widget _buildReplyBlock(ReplyPreview reply) {
-    final barColor = mine ? Colors.white.withValues(alpha: 0.78) : AppColors.accent;
+    final barColor =
+        mine ? Colors.white.withValues(alpha: 0.78) : AppColors.accent;
     final bgColor =
         mine ? Colors.white.withValues(alpha: 0.16) : AppColors.fill2;
     final nameColor = mine ? Colors.white : AppColors.accentText;
@@ -442,7 +537,8 @@ class MessageBubble extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 height: 1.32,
-                fontStyle: reply.recalled ? FontStyle.italic : FontStyle.normal,
+                fontStyle:
+                    reply.recalled ? FontStyle.italic : FontStyle.normal,
                 color: textColor,
               ),
             ),
@@ -452,18 +548,36 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _buildImage() {
-    const width = 210.0;
-    const maxHeight = 280.0;
-    final url = (message.imageUrl ?? '').trim();
+  static String _formatVideoDuration(String raw) {
+    final sec = int.tryParse(raw.trim()) ?? 0;
+    if (sec <= 0) return '视频';
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
 
-    Widget placeholder({bool spinner = false}) {
+  Widget _buildVideo() {
+    final url = (message.imageUrl ?? '').trim();
+    return _VideoBubbleCard(
+      url: url,
+      durationLabel: _formatVideoDuration(message.content),
+      sending: message.state == MessageState.sending,
+    );
+  }
+
+  Widget _buildImage() {
+    final isSticker = message.kind == 'sticker';
+    final maxWidth = isSticker ? 144.0 : 244.0;
+    final maxHeight = isSticker ? 144.0 : 340.0;
+    final asset = message.imageAsset;
+
+    Widget placeholder({bool spinner = false, double? w, double? h}) {
       return Container(
-        width: width,
-        height: 150,
+        width: w ?? (isSticker ? 112 : 180),
+        height: h ?? (isSticker ? 112 : 136),
         decoration: BoxDecoration(
           color: AppColors.slate100,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(isSticker ? 12 : 16),
         ),
         alignment: Alignment.center,
         child: spinner
@@ -483,33 +597,101 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
+    // 新版分层高清图片：消息列表仅加载缩略图（带鉴权头与精确比例占位，避免布局跳动与浪费流量）
+    if (asset != null && !isSticker) {
+      final rawW = (asset.thumbnailWidth ?? asset.width).toDouble();
+      final rawH = (asset.thumbnailHeight ?? asset.height).toDouble();
+      final w = rawW > 0 ? rawW : 240.0;
+      final h = rawH > 0 ? rawH : 180.0;
+      final scale = (maxWidth / w).clamp(0.0, maxHeight / h).clamp(0.0, 1.0);
+      final dw = (w * scale).clamp(84.0, maxWidth);
+      final dh = (h * scale).clamp(64.0, maxHeight);
+      final thumbUrl = _resolveMediaUrl(
+        asset.thumbnailUrl ?? '/api/images/${asset.imageId}/thumbnail',
+      );
+      final headers = _effectiveAuthHeaders.isEmpty ? null : _effectiveAuthHeaders;
+
+      final Widget thumbWidget = thumbUrl.startsWith('http')
+          ? Image.network(
+              thumbUrl,
+              headers: headers,
+              width: dw,
+              height: dh,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.high,
+              loadingBuilder: (context, child, progress) => progress == null
+                  ? child
+                  : placeholder(spinner: true, w: dw, h: dh),
+              errorBuilder: (_, __, ___) => placeholder(w: dw, h: dh),
+            )
+          : placeholder(w: dw, h: dh);
+
+      final wrapped = ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: SizedBox(
+          width: dw,
+          height: dh,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              thumbWidget,
+              if (asset.originalAvailable)
+                Positioned(
+                  right: 7,
+                  bottom: 7,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.62),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      '原图',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (message.state == MessageState.sent && thumbUrl.startsWith('http')) {
+        return Hero(tag: _imageTag, child: wrapped);
+      }
+      return wrapped;
+    }
+
+    final url = (message.imageUrl ?? '').trim();
     Widget image;
     if (url.isEmpty) {
       image = placeholder(spinner: message.state == MessageState.sending);
     } else if (url.startsWith('http')) {
       image = Image.network(
         url,
-        width: width,
-        fit: BoxFit.cover,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : placeholder(spinner: true),
         errorBuilder: (_, __, ___) => placeholder(),
       );
     } else {
-      // 本地待上传图片
       image = Image.file(
         File(url),
-        width: width,
-        fit: BoxFit.cover,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
         errorBuilder: (_, __, ___) => placeholder(),
       );
     }
 
     final wrapped = ClipRRect(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(isSticker ? 10 : 16),
       child: ConstrainedBox(
-        constraints:
-            const BoxConstraints(maxWidth: width, maxHeight: maxHeight),
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
         child: image,
       ),
     );
@@ -518,5 +700,165 @@ class MessageBubble extends StatelessWidget {
       return Hero(tag: _imageTag, child: wrapped);
     }
     return wrapped;
+  }
+}
+
+class _VideoBubbleCard extends StatefulWidget {
+  final String url;
+  final String durationLabel;
+  final bool sending;
+
+  const _VideoBubbleCard({
+    required this.url,
+    required this.durationLabel,
+    required this.sending,
+  });
+
+  @override
+  State<_VideoBubbleCard> createState() => _VideoBubbleCardState();
+}
+
+class _VideoBubbleCardState extends State<_VideoBubbleCard> {
+  static final Map<String, String> _thumbCache = {};
+  String? _thumbPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadThumb();
+  }
+
+  @override
+  void didUpdateWidget(covariant _VideoBubbleCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _loadThumb();
+  }
+
+  Future<void> _loadThumb() async {
+    final u = widget.url;
+    if (u.isEmpty) return;
+    final cached = _thumbCache[u];
+    if (cached != null && File(cached).existsSync()) {
+      if (mounted) setState(() => _thumbPath = cached);
+      return;
+    }
+    if (!Platform.isAndroid) return;
+    try {
+      final path = await ChatSocket.device
+          .invokeMethod<String>('videoThumb', {'url': u});
+      if (path != null && path.isNotEmpty && File(path).existsSync()) {
+        _thumbCache[u] = path;
+        if (mounted && widget.url == u) {
+          setState(() => _thumbPath = path);
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasThumb = _thumbPath != null && File(_thumbPath!).existsSync();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        width: 216,
+        height: 156,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1F2430), Color(0xFF10131A)],
+          ),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (hasThumb)
+              Image.file(
+                File(_thumbPath!),
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              ),
+            Container(color: Colors.black.withValues(alpha: 0.22)),
+            Center(
+              child: widget.sending
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.58),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                          SizedBox(width: 7),
+                          Text(
+                            '上传视频…',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.54),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 30,
+                      ),
+                    ),
+            ),
+            Positioned(
+              right: 8,
+              bottom: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.60),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.videocam_rounded,
+                        size: 12, color: Colors.white),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.durationLabel,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

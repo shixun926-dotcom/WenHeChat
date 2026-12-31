@@ -35,6 +35,7 @@ public class OssStorageService {
 
     private final BlogProperties properties;
     private volatile OSS client;
+    private volatile OSS uploadClient;
 
     public OssStorageService(BlogProperties properties) {
         this.properties = properties;
@@ -56,9 +57,57 @@ public class OssStorageService {
         return upload(file, AVATAR_DIRECTORY, AVATAR_MAX_BYTES, "头像不能超过 2MB");
     }
 
-    /** 上传聊天图片：独立目录 + 5MB 上限。 */
+    /** 聊天图片大小上限 10MB，保留原图清晰度。 */
+    private static final long CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+    /** 聊天短视频大小上限 25MB（15 秒高清 MP4/WebM）。 */
+    private static final long CHAT_VIDEO_MAX_BYTES = 25 * 1024 * 1024;
+
+    /** 上传聊天图片：独立目录 + 10MB 上限。 */
     public String uploadChatImage(MultipartFile file) {
-        return upload(file, CHAT_DIRECTORY, 5 * 1024 * 1024, "聊天图片不能超过 5MB");
+        return upload(file, CHAT_DIRECTORY, CHAT_IMAGE_MAX_BYTES, "聊天图片不能超过 10MB");
+    }
+
+    /** 上传聊天短视频（MP4/WebM）：独立目录 + 25MB 上限。 */
+    public String uploadChatVideo(MultipartFile file) {
+        BlogProperties.Oss cfg = properties.getOss();
+        if (file == null || file.isEmpty()) {
+            throw new BizException("请选择要上传的视频");
+        }
+        if (file.getSize() > CHAT_VIDEO_MAX_BYTES) {
+            throw new BizException("视频不能超过 25MB");
+        }
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException e) {
+            log.error("Failed to read uploaded video bytes", e);
+            throw new BizException("视频读取失败，请重试");
+        }
+        if (bytes.length == 0) {
+            throw new BizException("请选择要上传的视频");
+        }
+        if (bytes.length > CHAT_VIDEO_MAX_BYTES) {
+            throw new BizException("视频不能超过 25MB");
+        }
+        ImageFormat format = detectVideoFormat(bytes);
+        if (format == null) {
+            throw new BizException("仅支持 MP4 / MOV / WebM 格式视频");
+        }
+        String key = buildKey(CHAT_DIRECTORY, format.extension());
+        try (InputStream in = new ByteArrayInputStream(bytes)) {
+            ObjectMetadata meta = new ObjectMetadata();
+            meta.setContentType(format.contentType());
+            meta.setCacheControl("public, max-age=31536000, immutable");
+            meta.setObjectAcl(CannedAccessControlList.PublicRead);
+            meta.setContentLength(bytes.length);
+            ossUpload().putObject(cfg.getBucket(), key, in, meta);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("OSS video upload failed: bucket={}, key={}, size={}", cfg.getBucket(), key, bytes.length, e);
+            throw new BizException("视频上传失败，请稍后重试");
+        }
+        return publicUrl(cfg, key);
     }
 
     /** 站点内联图片反代前缀（避开 OSS 默认域名强制 attachment 与代理握手失败）。 */
@@ -95,6 +144,26 @@ public class OssStorageService {
         String trimmed = url.trim();
         return trimmed.startsWith(publicUrl(properties.getOss(), CHAT_DIRECTORY) + "/")
                 || trimmed.startsWith(INLINE_PROXY_BASE + CHAT_DIRECTORY + "/");
+    }
+
+    /** 校验聊天媒体地址（图片/表情/视频）是否来自本站 bucket 或同源 /oss-img/chat/ 反代。 */
+    public boolean isManagedChatMediaUrl(String url) {
+        return isManagedChatImageUrl(url);
+    }
+
+    /** 通过文件头魔数识别真实视频格式（MP4/MOV ftyp、WebM EBML）。 */
+    static ImageFormat detectVideoFormat(byte[] bytes) {
+        if (bytes == null || bytes.length < 12) return null;
+        // ISO Base Media (MP4 / MOV / 3GP): bytes[4..7] == "ftyp"
+        if (bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
+            return new ImageFormat("video/mp4", "mp4");
+        }
+        // WebM / Matroska EBML header: 1A 45 DF A3
+        if ((bytes[0] & 0xFF) == 0x1A && (bytes[1] & 0xFF) == 0x45
+                && (bytes[2] & 0xFF) == 0xDF && (bytes[3] & 0xFF) == 0xA3) {
+            return new ImageFormat("video/webm", "webm");
+        }
+        return null;
     }
 
     /** 通过文件头魔数识别真实图片格式，兼容未携带正确 Content-Type 的客户端并防止伪造扩展名。 */
@@ -161,7 +230,7 @@ public class OssStorageService {
             meta.setCacheControl("public, max-age=31536000, immutable");
             meta.setObjectAcl(CannedAccessControlList.PublicRead);
             meta.setContentLength(bytes.length);
-            oss().putObject(cfg.getBucket(), key, in, meta);
+            ossUpload().putObject(cfg.getBucket(), key, in, meta);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -242,6 +311,20 @@ public class OssStorageService {
             base = "https://" + cfg.getBucket() + "." + host;
         }
         return base.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "");
+    }
+
+    private OSS ossUpload() {
+        BlogProperties.Oss cfg = properties.getOss();
+        String internal = cfg.getInternalEndpoint();
+        if (internal == null || internal.isBlank()) return oss();
+        if (uploadClient == null) {
+            synchronized (this) {
+                if (uploadClient == null) {
+                    uploadClient = new OSSClientBuilder().build(internal.trim(), cfg.getAccessKeyId(), cfg.getAccessKeySecret());
+                }
+            }
+        }
+        return uploadClient;
     }
 
     private OSS oss() {

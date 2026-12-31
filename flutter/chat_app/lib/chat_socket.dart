@@ -31,6 +31,10 @@ class ChatSocket {
       StreamController<RecallEvent>.broadcast();
   final StreamController<ReadReceiptEvent> _readReceipts =
       StreamController<ReadReceiptEvent>.broadcast();
+  final StreamController<void> _directoryUpdates =
+      StreamController<void>.broadcast();
+  final StreamController<ConversationUpdatedEvent> _conversationUpdates =
+      StreamController<ConversationUpdatedEvent>.broadcast();
   final StreamController<String> _status = StreamController<String>.broadcast();
   final StreamController<int> _openConversations =
       StreamController<int>.broadcast();
@@ -332,6 +336,9 @@ class ChatSocket {
   Stream<ChatMessage> get messages => _messages.stream;
   Stream<RecallEvent> get recalls => _recalls.stream;
   Stream<ReadReceiptEvent> get readReceipts => _readReceipts.stream;
+  Stream<void> get directoryUpdates => _directoryUpdates.stream;
+  Stream<ConversationUpdatedEvent> get conversationUpdates =>
+      _conversationUpdates.stream;
   Stream<String> get status => _status.stream;
   Stream<int> get openConversations => _openConversations.stream;
   Stream<UpdateInfo> get updates => _updates.stream;
@@ -492,6 +499,18 @@ class ChatSocket {
       }
       return;
     }
+    if (type == 'directory_updated') {
+      if (!_directoryUpdates.isClosed) {
+        _directoryUpdates.add(null);
+      }
+      return;
+    }
+    if (type == 'conversation_updated') {
+      if (!_conversationUpdates.isClosed) {
+        _conversationUpdates.add(ConversationUpdatedEvent.fromJson(frame));
+      }
+      return;
+    }
     if (type == 'message') {
       if (Platform.isAndroid) {
         unawaited(device.invokeMethod('wsAlive').catchError((_) {}));
@@ -542,6 +561,8 @@ class ChatSocket {
     _messages.close();
     _recalls.close();
     _readReceipts.close();
+    _directoryUpdates.close();
+    _conversationUpdates.close();
     _status.close();
     _openConversations.close();
     _updates.close();
