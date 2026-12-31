@@ -67,6 +67,34 @@ class OssImageDetectionAndCorsTest {
     }
 
     @Test
+    void detectsVoiceMagicBytesAndRejectsNonAudio() {
+        byte[] m4a = new byte[]{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '};
+        byte[] webm = new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0x01, 0x00, 0x00, 0x00};
+        byte[] ogg = "OggS\u0000\u0002".getBytes(StandardCharsets.US_ASCII);
+        byte[] wav = "RIFF\u0024\u0000\u0000\u0000WAVEfmt ".getBytes(StandardCharsets.US_ASCII);
+        byte[] mp3 = "ID3\u0003\u0000\u0000".getBytes(StandardCharsets.US_ASCII);
+
+        assertThat(OssStorageService.detectAudioFormat(m4a))
+                .isEqualTo(new OssStorageService.ImageFormat("audio/mp4", "m4a"));
+        assertThat(OssStorageService.detectAudioFormat(webm))
+                .isEqualTo(new OssStorageService.ImageFormat("audio/webm", "webm"));
+        assertThat(OssStorageService.detectAudioFormat(ogg))
+                .isEqualTo(new OssStorageService.ImageFormat("audio/ogg", "ogg"));
+        assertThat(OssStorageService.detectAudioFormat(wav))
+                .isEqualTo(new OssStorageService.ImageFormat("audio/wav", "wav"));
+        assertThat(OssStorageService.detectAudioFormat(mp3))
+                .isEqualTo(new OssStorageService.ImageFormat("audio/mpeg", "mp3"));
+        assertThat(OssStorageService.detectAudioFormat("not-audio".getBytes(StandardCharsets.UTF_8))).isNull();
+
+        OssStorageService svc = new OssStorageService(new BlogProperties());
+        MockMultipartFile spoofed = new MockMultipartFile(
+                "file", "fake.m4a", "audio/mp4", "<html>not-audio</html>".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> svc.uploadChatVoice(spoofed))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("M4A / WebM");
+    }
+
+    @Test
     void rejectsSpoofedNonImagePayload() {
         OssStorageService svc = new OssStorageService(new BlogProperties());
         MockMultipartFile spoofed = new MockMultipartFile(

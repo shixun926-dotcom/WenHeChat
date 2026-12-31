@@ -7,6 +7,7 @@ import 'package:chat_app/chat_socket.dart';
 import 'package:chat_app/local_message_store.dart';
 import 'package:chat_app/models.dart';
 import 'package:chat_app/store.dart';
+import 'package:chat_app/utils/qr_payload.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -118,8 +119,8 @@ void main() {
         'data': {
           'hasUpdate': true,
           'platform': 'android',
-          'latestVersion': '0.5.6',
-          'latestBuild': 23,
+          'latestVersion': '0.5.10',
+          'latestBuild': 27,
           'force': false,
           'releaseNotes': '测试更新',
           'downloadUrl': 'https://example.com/app.apk',
@@ -139,11 +140,11 @@ void main() {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:${server.port}', store: store);
     final result = await api.checkUpdate();
     expect(result.hasUpdate, isTrue);
-    expect(result.latestVersion, '0.5.6');
+    expect(result.latestVersion, '0.5.10');
     expect(result.sha256, 'b' * 64);
     expect(seen.single, startsWith('GET /api/chat/update?platform='));
-    expect(seen.single, contains('currentVersion=0.5.5'));
-    expect(seen.single, contains('build=22'));
+    expect(seen.single, contains('currentVersion=0.5.9'));
+    expect(seen.single, contains('build=26'));
   });
 
   test('detectImageType infers MIME type from magic bytes and sends proper Content-Type',
@@ -313,6 +314,35 @@ void main() {
 
     await reloaded.clearCurrent();
     expect(reloaded.totalMessageCount, 0);
+  });
+
+  test('QrScanPayload parses login QR, group QR, user ID, URL and plain text', () {
+    final login1 = QrScanPayload.parse('wenhechat://login?token=abc123&device=Windows');
+    expect(login1.kind, QrActionKind.login);
+    expect(login1.loginToken, 'abc123');
+    expect(login1.loginDevice, 'Windows');
+
+    final login2 = QrScanPayload.parse('https://wenheblue.cn/chat/qr-login?code=tk999');
+    expect(login2.kind, QrActionKind.login);
+    expect(login2.loginToken, 'tk999');
+
+    final grp = QrScanPayload.parse('wenhechat://group/42');
+    expect(grp.kind, QrActionKind.group);
+    expect(grp.groupId, 42);
+
+    final usr1 = QrScanPayload.parse('wenhechat://user/pid_001');
+    expect(usr1.kind, QrActionKind.user);
+    expect(usr1.userKey, 'pid_001');
+
+    final usr2 = QrScanPayload.parse('WH-A3979088');
+    expect(usr2.kind, QrActionKind.user);
+    expect(usr2.userKey, 'WH-A3979088');
+
+    final web = QrScanPayload.parse('https://wenheblue.cn/posts/1');
+    expect(web.kind, QrActionKind.url);
+
+    final txt = QrScanPayload.parse('普通二维码内容');
+    expect(txt.kind, QrActionKind.text);
   });
 
   // This optional fixture is deliberately restricted to the local integration server.

@@ -1,6 +1,6 @@
 'use strict';
-const APP_VERSION = '0.5.5';
-const APP_BUILD = 22;
+const APP_VERSION = '0.5.9';
+const APP_BUILD = 26;
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const frame = $('call').querySelector('iframe');
@@ -22,6 +22,8 @@ let groupDrawerOpen = false, gdRemoveMode = false, dismissedAnnKey = '';
 const groupAddSelected = new Map();
 const localImageCache = new Map();
 const pendingHdUploads = new Map();
+const pendingVideoUploads = new Map();
+const pendingNotifCounts = new Map();
 let tempMsgSeq = 0;
 
 /* ---------- 私有高清图片授权缓存与 SHA-256 完整性校验 ---------- */
@@ -279,7 +281,8 @@ const LocalStore = (() => {
         const text = m.kind === 'image' ? '[图片] ' + (m.content || '')
           : (m.kind === 'sticker' ? '[动画表情]'
             : (m.kind === 'video' ? '[视频]'
-              : (m.kind === 'file' ? '[文件] ' + (m.content || '') : (m.content || ''))));
+              : (m.kind === 'voice' ? '[语音]'
+                : (m.kind === 'file' ? '[文件] ' + (m.content || '') : (m.content || '')))));
         const hay = (text + ' ' + (m.senderName || '')).toLowerCase();
         if (!tokens.every(t => hay.includes(t))) continue;
         hits.push({ conversationId: cid, message: m, snippet: buildSnippet(text, tokens[0]), tokens });
@@ -401,7 +404,54 @@ function preloadAvatars(urls) {
     pre.src = thumb;
   }
 }
-function avatar(name, url, group = false) {
+function groupCollageRows(count) {
+  const n = Math.max(0, Math.min(9, count));
+  const map = { 0:[], 1:[1], 2:[2], 3:[1,2], 4:[2,2], 5:[2,3], 6:[3,3], 7:[1,3,3], 8:[2,3,3], 9:[3,3,3] };
+  return map[n] || [3,3,3];
+}
+function groupMembersAvKey(members) {
+  if (!Array.isArray(members) || !members.length) return '';
+  return members.slice(0, 9).map(m => (m.pid || m.name || '') + ':' + avatarThumb(m.avatarUrl)).join(',');
+}
+function avatar(name, url, group = false, members = null) {
+  const thumb = avatarThumb(url);
+  if (group && !/^https:\/\//i.test(thumb) && Array.isArray(members) && members.length > 0) {
+    const picked = members.slice(0, 9);
+    const rows = groupCollageRows(picked.length);
+    const cols = picked.length <= 1 ? 1 : (picked.length <= 4 ? 2 : 3);
+    const wrap = node('span', null, 'avatar group groupCollage');
+    wrap.style.setProperty('--cols', String(cols));
+    wrap.setAttribute('aria-hidden', 'true');
+    let cursor = 0;
+    for (const cnt of rows) {
+      const rowEl = node('span', null, 'gcRow');
+      for (let i = 0; i < cnt; i++) {
+        const mem = picked[cursor++];
+        const mLabel = (mem?.name || mem?.groupNickname || '?').trim() || '?';
+        let mTone = 0;
+        for (const ch of mLabel) mTone = (mTone * 31 + ch.codePointAt(0)) % 6;
+        const tile = node('span', null, 'gcTile tone' + mTone);
+        tile.append(initials.segment(mLabel).containing(0).segment);
+        const mThumb = avatarThumb(mem?.avatarUrl);
+        if (/^https:\/\//i.test(mThumb)) {
+          const img = node('img');
+          img.alt = '';
+          img.referrerPolicy = 'no-referrer';
+          img.decoding = loadedAvatars.has(mThumb) ? 'sync' : 'async';
+          img.loading = 'eager';
+          if (loadedAvatars.has(mThumb)) img.classList.add('ready');
+          img.onload = () => { loadedAvatars.add(mThumb); img.classList.add('ready'); };
+          img.onerror = () => img.remove();
+          img.src = mThumb;
+          if (img.complete && img.naturalWidth > 0) { loadedAvatars.add(mThumb); img.classList.add('ready'); }
+          tile.append(img);
+        }
+        rowEl.append(tile);
+      }
+      wrap.append(rowEl);
+    }
+    return wrap;
+  }
   const label = name?.trim() || '?';
   // 与移动端使用相同的 Unicode 码点计算，保证联系人跨端颜色一致。
   let tone = 0;
@@ -409,7 +459,6 @@ function avatar(name, url, group = false) {
   const el = node('span',null,'avatar tone' + tone + (group ? ' group' : ''));
   el.setAttribute('aria-hidden','true');
   el.append(group ? icon('group') : initials.segment(label).containing(0).segment);
-  const thumb = avatarThumb(url);
   if (/^https:\/\//i.test(thumb)) {
     const img = node('img', null, 'avatarImg');
     img.alt = '';
@@ -815,6 +864,9 @@ function logout(invalidate = true) {
   $('timeline').classList.remove('searching');
   $('threadSearchInput').value = '';
   closeEmojiPanel();
+  closeComposerPlusTray();
+  cancelVoiceRecording();
+  stopActiveVoice();
   closeGroupDrawer();
   closeCtxMenu();
   exitMultiSelect();
@@ -826,6 +878,9 @@ function logout(invalidate = true) {
   AuthMediaCache.clear();
   for (const job of pendingHdUploads.values()) { try { job.abort?.(); } catch {} }
   pendingHdUploads.clear();
+  for (const job of pendingVideoUploads.values()) { try { job.abort?.(); } catch {} }
+  pendingVideoUploads.clear();
+  pendingNotifCounts.clear();
   emojiTab = 'default';
   dismissedAnnKey = '';
   groupAddSelected.clear();
@@ -839,6 +894,9 @@ function logout(invalidate = true) {
   selectedContactPid = null;
   selectedContactData = null;
   lockAdmin();
+  cancelVoiceRecording();
+  stopActiveVoice();
+  closeComposerPlusTray();
   profileTarget = null;
   entries.clear();
   drafts.clear();
@@ -891,8 +949,22 @@ async function connect() {
         LocalStore.upsert(msg.conversationId, [msg]);
         const active = current?.id === msg.conversationId;
         const roomMeta = rooms.find(r => r.id === msg.conversationId);
-        if (msg.senderPid !== user.pid && msg.kind !== 'system' && !roomMeta?.muted && (!active || !document.hasFocus()))
-          notify(msg.senderName + ' 发来一条消息');
+        if (msg.senderPid !== user.pid && msg.kind !== 'system' && !roomMeta?.muted && (!active || !document.hasFocus())) {
+          const nextCnt = (pendingNotifCounts.get(msg.conversationId) || 0) + 1;
+          pendingNotifCounts.set(msg.conversationId, nextCnt);
+          const totalCnt = [...pendingNotifCounts.values()].reduce((a, b) => a + b, 0);
+          const label = roomMeta?.type === 'group' && roomMeta?.displayName
+            ? roomMeta.displayName
+            : (msg.senderName || '好友');
+          const preview = msg.kind === 'image' ? '[图片]'
+            : (msg.kind === 'video' ? '[视频]'
+              : (msg.kind === 'voice' ? '[语音]'
+                : (msg.kind === 'sticker' ? '[动画表情]'
+                  : (msg.kind === 'file' ? '[文件]' : ''))));
+          const body = preview ? `[${nextCnt}条] ${preview}` : `收到 ${nextCnt} 条新消息`;
+          const tail = totalCnt > nextCnt ? `（共 ${totalCnt} 条未读）` : '';
+          notify(`${label}：${body}${tail}`);
+        }
         if (active) append(msg);
         await refresh();
       }
@@ -1007,9 +1079,15 @@ async function warmLocalCache() {
   } finally { warmingCache = false; }
 }
 function syncRightPane() {
+  const onAdmin = sideTab === 'admin';
   const onContacts = sideTab === 'contacts';
+  $('app').classList.toggle('adminMode', onAdmin);
+  if ($('adminWorkspace')) $('adminWorkspace').hidden = !onAdmin;
   $('contactPane').hidden = !onContacts;
-  if (onContacts) {
+  if (onAdmin) {
+    $('thread').hidden = true;
+    $('empty').hidden = true;
+  } else if (onContacts) {
     $('thread').hidden = true;
     $('empty').hidden = true;
     const hasPick = Boolean(selectedContactPid && selectedContactData);
@@ -1075,20 +1153,42 @@ async function callSelectedContact(video) {
 click('cdAudio', () => callSelectedContact(false));
 click('cdVideo', () => callSelectedContact(true));
 
+function closeAddMenu() {
+  if ($('addMenu')) $('addMenu').hidden = true;
+  if ($('add')) $('add').setAttribute('aria-expanded', 'false');
+}
+
 function switchSideTab(tab) {
+  closeAddMenu();
   sideTab = tab;
   const isRooms = tab === 'rooms';
+  const isContacts = tab === 'contacts';
+  const isAdmin = tab === 'admin';
   $('tabRooms').classList.toggle('active', isRooms);
   $('tabRooms').setAttribute('aria-selected', String(isRooms));
-  $('tabContacts').classList.toggle('active', !isRooms);
-  $('tabContacts').setAttribute('aria-selected', String(!isRooms));
+  $('tabContacts').classList.toggle('active', isContacts);
+  $('tabContacts').setAttribute('aria-selected', String(isContacts));
+  if ($('tabAdmin')) {
+    $('tabAdmin').classList.toggle('active', isAdmin);
+    $('tabAdmin').setAttribute('aria-selected', String(isAdmin));
+  }
   $('rooms').hidden = !isRooms;
-  $('directory').hidden = isRooms;
-  $('sideTitle').textContent = isRooms ? '消息' : '通讯录';
+  $('directory').hidden = !isContacts;
+  $('sideTitle').textContent = isAdmin ? '管理面板' : (isRooms ? '消息' : '通讯录');
   $('search').placeholder = isRooms ? '搜索' : '搜索联系人';
   syncRightPane();
-  if (isRooms) renderRooms();
-  else { renderDirectory(); loadDirectory().catch(() => {}); }
+  if (isAdmin) {
+    if (adminTokenLive) {
+      loadAdminAll().catch(report);
+    } else if ($('secret')) {
+      setTimeout(() => $('secret').focus(), 20);
+    }
+  } else if (isRooms) {
+    renderRooms();
+  } else {
+    renderDirectory();
+    loadDirectory().catch(() => {});
+  }
 }
 function groupKey(name) {
   const ch = (name || '#').trim().charAt(0).toUpperCase();
@@ -1122,7 +1222,7 @@ function renderDirectory() {
     const ic = node('span', null, 'dirIcon');
     ic.append(icon('group'));
     grp.append(ic, node('strong', '新建群聊'));
-    grp.onclick = handle(async () => { $('add').click(); });
+    grp.onclick = handle(async () => { await openNewChatDialog('group'); });
     frag.append(grp);
     const savedGroups = rooms.filter(r => r.type === 'group' && r.savedToContacts);
     if (savedGroups.length) {
@@ -1132,7 +1232,7 @@ function renderDirectory() {
         const info = node('div', null, 'grow');
         info.append(node('strong', g.displayName || g.name || '群聊'),
           node('small', `${g.members?.length || 0} 位成员`));
-        row.append(avatar(g.displayName || g.name, g.avatarUrl, true), info);
+        row.append(avatar(g.displayName || g.name, g.avatarUrl, true, g.members), info);
         row.onclick = handle(async () => { switchSideTab('rooms'); await openRoom(g); });
         frag.append(row);
       }
@@ -1213,7 +1313,7 @@ function renderRooms() {
     alive.add(room.id);
     const name = room.displayName || '未命名会话';
     const group = room.type === 'group';
-    const avKey = name + '|' + avatarThumb(room.avatarUrl) + '|' + group;
+    const avKey = name + '|' + avatarThumb(room.avatarUrl) + '|' + group + '|' + (group ? groupMembersAvKey(room.members) : '');
     let row = roomNodes.get(room.id);
     if (!row) {
       row = node('button',null,'room');
@@ -1224,11 +1324,11 @@ function renderRooms() {
       info.append(titleLine, node('small',''));
       const tail = node('div',null,'tail');
       tail.append(node('time',''));
-      row.append(avatar(name,room.avatarUrl,group),info,tail);
+      row.append(avatar(name,room.avatarUrl,group,room.members),info,tail);
       row._avKey = avKey;
       roomNodes.set(room.id, row);
     } else if (row._avKey !== avKey) {
-      row.replaceChild(avatar(name,room.avatarUrl,group), row.firstChild);
+      row.replaceChild(avatar(name,room.avatarUrl,group,room.members), row.firstChild);
       row._avKey = avKey;
     }
     row.classList.toggle('pinned', Boolean(room.pinned));
@@ -1303,7 +1403,7 @@ function renderRooms() {
       info.append(node('strong', title), sn);
       const tail = node('div', null, 'tail');
       tail.append(node('time', time(hit.message.createdAt, true)));
-      row.append(avatar(title, r?.avatarUrl || hit.message.senderAvatar, r?.type === 'group'), info, tail);
+      row.append(avatar(title, r?.avatarUrl || hit.message.senderAvatar, r?.type === 'group', r?.members), info, tail);
       row.onclick = handle(() => r ? openRoom(r, hit.message.id) : null);
       frag.append(row);
     }
@@ -1313,13 +1413,14 @@ function renderRooms() {
 $('search').oninput = () => sideTab === 'rooms' ? renderRooms() : renderDirectory();
 click('tabRooms', () => switchSideTab('rooms'));
 click('tabContacts', () => switchSideTab('contacts'));
+click('tabAdmin', () => switchSideTab('admin'));
 function syncThreadHeader() {
   if (!current) return;
   const isGroup = current.type === 'group';
   const count = current.members?.length || 0;
   const title = current.displayName || current.name || '未命名会话';
   $('roomName').textContent = isGroup ? `${title} (${count})` : title;
-  $('roomAvatar').replaceChildren(avatar(title, current.avatarUrl, isGroup));
+  $('roomAvatar').replaceChildren(avatar(title, current.avatarUrl, isGroup, current.members));
   const peer = !isGroup ? (current.members || []).find(m => m.pid !== user?.pid) : null;
   $('roomAvatar').classList.toggle('clickable', Boolean(peer || isGroup));
   $('roomName').classList.toggle('clickable', Boolean(peer || isGroup));
@@ -1349,12 +1450,16 @@ function syncThreadHeader() {
 }
 async function openRoom(room, highlightMessageId = null) {
   if (current) drafts.set(current.id,$('text').value);
+  pendingNotifCounts.delete(room.id);
   current = room;
   reading = 0;
   hasMore = false;
   setReplyTarget(null);
   closeThreadSearch();
   closeEmojiPanel();
+  closeComposerPlusTray();
+  cancelVoiceRecording();
+  stopActiveVoice();
   closeGroupDrawer();
   closeCtxMenu();
   exitMultiSelect();
@@ -1399,7 +1504,10 @@ $('history').onscroll = () => {
   $('latest').hidden = bottom();
   if (bottom()) markRead();
 };
-window.addEventListener('focus',markRead);
+window.addEventListener('focus', () => {
+  if (current) pendingNotifCounts.delete(current.id);
+  markRead();
+});
 click('latest',jump);
 click('older',()=>historyPage(true));
 async function historyPage(older = false, highlightMessageId = null) {
@@ -1470,7 +1578,8 @@ function setReplyTarget(m) {
   const text = replyTarget.kind === 'image' ? '[图片]'
     : (replyTarget.kind === 'sticker' ? '[动画表情]'
       : (replyTarget.kind === 'video' ? '[视频]'
-        : (replyTarget.kind === 'file' ? '[文件] ' + replyTarget.content : replyTarget.content)));
+        : (replyTarget.kind === 'voice' ? '[语音]'
+          : (replyTarget.kind === 'file' ? '[文件] ' + replyTarget.content : replyTarget.content))));
   $('replyBarName').textContent = '回复 ' + (replyTarget.senderName || '对方');
   $('replyBarText').textContent = text;
   $('replyBar').hidden = false;
@@ -1777,14 +1886,8 @@ function renderMessage(m) {
         actRow.append(retryBtn, rmBtn);
         ov.append(actRow);
       } else {
-        ov.append(node('span', null, 'imgUploadSpin'), node('span', m._uploadText || '发送中…'));
         const job = pendingHdUploads.get(m.id);
-        if (job?.abort) {
-          const cancelBtn = node('button', '取消', 'imgMiniBtn');
-          cancelBtn.type = 'button';
-          cancelBtn.onclick = e => { e.stopPropagation(); cancelHdUpload(m.id); };
-          ov.append(cancelBtn);
-        }
+        ov.append(buildWxUploadRing(m._progress ?? 0.08, false, job?.abort ? () => cancelHdUpload(m.id) : null));
       }
       box.append(ov);
     }
@@ -1817,12 +1920,16 @@ function renderMessage(m) {
     vid.playsInline = true;
     vid.preload = 'metadata';
     box.append(vid);
-    const playBadge = node('div', null, 'videoPlayBadge');
-    playBadge.append(icon('play'));
-    box.append(playBadge, node('span', formatVideoDur(m.content), 'videoDurBadge'));
+    if (!m._optimistic) {
+      const playBadge = node('div', null, 'videoPlayBadge');
+      playBadge.append(icon('play'));
+      box.append(playBadge);
+    }
+    box.append(node('span', formatVideoDur(m.content), 'videoDurBadge'));
     if (m._optimistic) {
       const ov = node('div', null, 'imgUploadOverlay');
-      ov.append(node('span', null, 'imgUploadSpin'), node('span', '发送视频…'));
+      const vJob = pendingVideoUploads.get(m.id);
+      ov.append(buildWxUploadRing(m._progress ?? 0.08, true, vJob?.abort ? () => cancelVideoUpload(m.id) : null));
       box.append(ov);
     }
     box.onclick = () => {
@@ -1830,6 +1937,30 @@ function renderMessage(m) {
       openVideoPlayer(m);
     };
     mainBubble = box;
+  } else if (m.kind === 'voice' && /^(https:\/\/|blob:)/i.test(m.imageUrl || '')) {
+    const sec = Math.max(1, Math.min(60, parseInt(m.content, 10) || 1));
+    const width = Math.max(82, Math.min(210, Math.round(68 + sec * 2.4)));
+    const btn = node('button', null, 'bubble voiceBubble');
+    btn.type = 'button';
+    btn.style.width = width + 'px';
+    btn.dataset.voiceId = String(m.id);
+    if (activeVoiceMsgId && String(activeVoiceMsgId) === String(m.id)) btn.classList.add('playing');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'voiceWaveSvg');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.innerHTML = '<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>'
+      + '<path class="voiceArc2" d="M9.5 8.5a5 5 0 0 1 0 7"/>'
+      + '<path class="voiceArc3" d="M13.2 5.5a9.2 9.2 0 0 1 0 13"/>';
+    btn.append(svg, node('span', sec + '"', 'voiceDur'));
+    btn.onclick = () => {
+      if (multiSelectMode || m._optimistic) return;
+      togglePlayVoice(m, btn);
+    };
+    mainBubble = btn;
   } else {
     mainBubble = node('div',m.content,'bubble');
   }
@@ -1839,7 +1970,8 @@ function renderMessage(m) {
       : (m.replyTo.kind === 'image' ? '[图片]'
         : (m.replyTo.kind === 'sticker' ? '[动画表情]'
           : (m.replyTo.kind === 'video' ? '[视频]'
-            : (m.replyTo.kind === 'file' ? '[文件] ' + (m.replyTo.content || '') : (m.replyTo.content || '')))));
+            : (m.replyTo.kind === 'voice' ? '[语音]'
+              : (m.replyTo.kind === 'file' ? '[文件] ' + (m.replyTo.content || '') : (m.replyTo.content || ''))))));
     qBlock.append(node('strong', m.replyTo.senderName || '对方'), node('span', qText));
     qBlock.onclick = e => { e.stopPropagation(); jumpToMessage(m.replyTo.id); };
     if (m.kind === 'text') {
@@ -1898,7 +2030,9 @@ function renderMessage(m) {
 
   if (mine) {
     if (m._optimistic) {
-      cluster.append(node('small', '发送中…', 'meta sent'));
+      if ((m.kind !== 'image' && m.kind !== 'video') || m._failed) {
+        cluster.append(node('small', m._failed ? '发送失败' : '发送中…', 'meta sent'));
+      }
     } else {
       const info = receiptInfo(m);
       const st = node('small', info ? ((info.read ? '✓✓ ' : '✓ ') + info.text) : '已发送', 'meta sent');
@@ -1968,13 +2102,244 @@ click('send', async ()=>{
 $('text').onkeydown = e => {
   if (!e.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('send').click(); }
 };
+function closeComposerPlusTray() {
+  if ($('composerPlusTray')) $('composerPlusTray').hidden = true;
+  if ($('composerPlusBtn')) {
+    $('composerPlusBtn').classList.remove('active');
+    $('composerPlusBtn').setAttribute('aria-expanded', 'false');
+  }
+}
+if ($('composerPlusBtn')) {
+  $('composerPlusBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const tray = $('composerPlusTray');
+    if (!tray) return;
+    const willOpen = tray.hidden;
+    if (willOpen) closeEmojiPanel();
+    tray.hidden = !willOpen;
+    $('composerPlusBtn').classList.toggle('active', willOpen);
+    $('composerPlusBtn').setAttribute('aria-expanded', String(willOpen));
+  });
+}
+document.addEventListener('click', e => {
+  const tray = $('composerPlusTray');
+  const btn = $('composerPlusBtn');
+  if (tray && !tray.hidden && !tray.contains(e.target) && e.target !== btn && !btn?.contains(e.target)) {
+    closeComposerPlusTray();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('composerPlusTray') && !$('composerPlusTray').hidden) {
+    closeComposerPlusTray();
+  }
+});
 function pick(photo) {
+  closeComposerPlusTray();
   $('file').value = '';
   $('file').accept = photo ? 'image/jpeg,image/png,image/webp,image/gif' : '';
   $('file').click();
 }
-click('attach',()=>pick(false));
-click('photo',()=>pick(true));
+click('attach', () => pick(false));
+click('photo', () => pick(true));
+
+/* ---------- 语音消息录制与播放（PC 端与 Android 互通） ---------- */
+let activeVoiceAudio = null, activeVoiceMsgId = null;
+function stopActiveVoice() {
+  if (activeVoiceAudio) {
+    try { activeVoiceAudio.pause(); } catch {}
+    activeVoiceAudio = null;
+  }
+  activeVoiceMsgId = null;
+  for (const el of document.querySelectorAll('.voiceBubble.playing')) {
+    el.classList.remove('playing');
+  }
+}
+function togglePlayVoice(m, btn) {
+  const id = String(m.id);
+  if (activeVoiceMsgId === id && activeVoiceAudio) {
+    stopActiveVoice();
+    return;
+  }
+  stopActiveVoice();
+  const src = localImageCache.get(m.imageUrl) || m.imageUrl;
+  const audio = new Audio(src);
+  activeVoiceAudio = audio;
+  activeVoiceMsgId = id;
+  btn?.classList.add('playing');
+  const cleanup = () => {
+    if (activeVoiceAudio === audio) stopActiveVoice();
+  };
+  audio.onended = cleanup;
+  audio.onerror = () => { cleanup(); toast('语音播放失败，请稍后重试'); };
+  audio.play().catch(() => { cleanup(); toast('无法播放语音'); });
+}
+
+let voiceRecStream = null, voiceRecorder = null, voiceChunks = [], voiceRecStartedAt = 0;
+let voiceRecTick = null, voiceRecCtx = null, voiceRecAnalyser = null, voiceRecCancelFlag = false;
+
+function stopVoiceRecResources() {
+  clearInterval(voiceRecTick);
+  voiceRecTick = null;
+  if (voiceRecCtx) { try { voiceRecCtx.close(); } catch {} voiceRecCtx = null; voiceRecAnalyser = null; }
+  if (voiceRecStream) {
+    for (const t of voiceRecStream.getTracks()) { try { t.stop(); } catch {} }
+    voiceRecStream = null;
+  }
+  if ($('voiceRecorderBar')) $('voiceRecorderBar').hidden = true;
+  if ($('voiceBtn')) {
+    $('voiceBtn').classList.remove('active');
+    $('voiceBtn').setAttribute('aria-pressed', 'false');
+  }
+}
+function cancelVoiceRecording() {
+  if (!voiceRecorder) { stopVoiceRecResources(); return; }
+  voiceRecCancelFlag = true;
+  try { if (voiceRecorder.state !== 'inactive') voiceRecorder.stop(); } catch {}
+  voiceRecorder = null;
+  stopVoiceRecResources();
+}
+function pickAudioRecorderMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch {}
+  }
+  return '';
+}
+async function startVoiceRecording() {
+  if (!current) return;
+  if (voiceRecorder) { finishVoiceRecording(); return; }
+  closeEmojiPanel();
+  closeComposerPlusTray();
+  stopActiveVoice();
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    toast('当前系统环境不支持麦克风录音');
+    return;
+  }
+  try {
+    const devId = localStorage.micId || '';
+    voiceRecStream = await navigator.mediaDevices.getUserMedia({
+      audio: devId ? { deviceId: { ideal: devId } } : true,
+    });
+  } catch {
+    toast('无法打开麦克风，请在系统或设置中允许麦克风权限');
+    return;
+  }
+  voiceChunks = [];
+  voiceRecCancelFlag = false;
+  voiceRecStartedAt = Date.now();
+  const mime = pickAudioRecorderMime();
+  try {
+    voiceRecorder = mime ? new MediaRecorder(voiceRecStream, { mimeType: mime }) : new MediaRecorder(voiceRecStream);
+  } catch {
+    voiceRecorder = new MediaRecorder(voiceRecStream);
+  }
+  voiceRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) voiceChunks.push(e.data); };
+  voiceRecorder.onstop = () => {
+    const cancelled = voiceRecCancelFlag;
+    const elapsedMs = Date.now() - voiceRecStartedAt;
+    const chunks = voiceChunks;
+    const usedMime = voiceRecorder?.mimeType || mime || 'audio/webm';
+    voiceRecorder = null;
+    stopVoiceRecResources();
+    if (cancelled || !chunks.length) return;
+    if (elapsedMs < 700) { toast('说话时间太短'); return; }
+    const sec = Math.max(1, Math.min(60, Math.round(elapsedMs / 1000)));
+    const ext = /mp4/i.test(usedMime) ? 'm4a' : (/ogg/i.test(usedMime) ? 'ogg' : 'webm');
+    const blob = new Blob(chunks, { type: usedMime });
+    const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: usedMime });
+    sendVoiceFile(file, sec).catch(report);
+  };
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      voiceRecCtx = new AC();
+      const src = voiceRecCtx.createMediaStreamSource(voiceRecStream);
+      voiceRecAnalyser = voiceRecCtx.createAnalyser();
+      voiceRecAnalyser.fftSize = 128;
+      src.connect(voiceRecAnalyser);
+    }
+  } catch {}
+  voiceRecorder.start(200);
+  $('voiceRecorderBar').hidden = false;
+  $('voiceBtn').classList.add('active');
+  $('voiceBtn').setAttribute('aria-pressed', 'true');
+  $('voiceRecTimer').textContent = '00:00 / 01:00';
+  const freq = voiceRecAnalyser ? new Uint8Array(voiceRecAnalyser.frequencyBinCount) : null;
+  voiceRecTick = setInterval(() => {
+    const sec = Math.min(60, Math.floor((Date.now() - voiceRecStartedAt) / 1000));
+    $('voiceRecTimer').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')} / 01:00`;
+    if (voiceRecAnalyser && freq) {
+      voiceRecAnalyser.getByteFrequencyData(freq);
+      const bars = $('voiceRecBars')?.children;
+      if (bars) {
+        for (let i = 0; i < bars.length; i++) {
+          const v = freq[(i * 4 + 2) % freq.length] || 0;
+          bars[i].style.height = Math.max(5, Math.min(22, Math.round(5 + (v / 255) * 18))) + 'px';
+        }
+      }
+    }
+    if (sec >= 60) finishVoiceRecording();
+  }, 110);
+}
+function finishVoiceRecording() {
+  if (!voiceRecorder) return;
+  voiceRecCancelFlag = false;
+  try { if (voiceRecorder.state !== 'inactive') voiceRecorder.stop(); } catch {}
+}
+async function sendVoiceFile(file, durationSec) {
+  if (!current || !file) return;
+  const convId = current.id;
+  const replySnap = replyTarget;
+  if (replySnap) setReplyTarget(null);
+  const localUrl = URL.createObjectURL(file);
+  const tempId = --tempMsgSeq;
+  append({
+    id: tempId,
+    conversationId: convId,
+    senderPid: user.pid,
+    senderName: user.nickname || user.name || '我',
+    senderAvatar: user.avatarUrl || '',
+    kind: 'voice',
+    content: String(durationSec),
+    imageUrl: localUrl,
+    createdAt: new Date().toISOString(),
+    _optimistic: true,
+  });
+  $('transfer').textContent = '正在发送语音…';
+  try {
+    const form = new FormData();
+    form.append('file', file, file.name || 'voice.webm');
+    const uploaded = await chat('voice', form);
+    const meta = {
+      conversationId: convId,
+      kind: 'voice',
+      imageUrl: uploaded.url,
+      content: String(durationSec),
+      clientMsgId: crypto.randomUUID(),
+    };
+    if (replySnap?.id) meta.replyToId = replySnap.id;
+    const msg = await chat('messages', meta);
+    localImageCache.set(msg.imageUrl, localUrl);
+    entries.delete(tempId);
+    if (current?.id === convId) {
+      LocalStore.upsert(convId, [msg]);
+      entries.set(msg.id, msg);
+      rebuildMessagesDom();
+      jump();
+    }
+    refresh().catch(() => {});
+  } catch (err) {
+    entries.delete(tempId);
+    URL.revokeObjectURL(localUrl);
+    if (current?.id === convId) rebuildMessagesDom();
+    throw err;
+  } finally {
+    $('transfer').textContent = '';
+  }
+}
+click('voiceBtn', () => startVoiceRecording());
+click('voiceRecCancel', () => cancelVoiceRecording());
+click('voiceRecSend', () => finishVoiceRecording());
 
 function isStaticHdImageFile(file) {
   const t = String(file?.type || '').toLowerCase();
@@ -2052,12 +2417,62 @@ async function waitForHdImageReady(imageId, signalObj) {
   throw Error('图片处理超时，请稍后重试');
 }
 
+const WX_RING_R = 20;
+const WX_RING_CIRC = 2 * Math.PI * WX_RING_R;
+
+function buildWxUploadRing(progress, isVideo, onCancel) {
+  const ratio = Math.max(0.06, Math.min(1, Number(progress) || 0.08));
+  const wrap = node('div', null, 'wxUploadRing' + (isVideo ? ' videoRing' : '') + (onCancel ? ' cancellable' : ''));
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 48 48');
+  svg.setAttribute('width', isVideo ? '46' : '44');
+  svg.setAttribute('height', isVideo ? '46' : '44');
+  const track = document.createElementNS(ns, 'circle');
+  track.setAttribute('class', 'wxRingTrack');
+  track.setAttribute('cx', '24');
+  track.setAttribute('cy', '24');
+  track.setAttribute('r', String(WX_RING_R));
+  const arc = document.createElementNS(ns, 'circle');
+  arc.setAttribute('class', 'wxRingArc');
+  arc.setAttribute('cx', '24');
+  arc.setAttribute('cy', '24');
+  arc.setAttribute('r', String(WX_RING_R));
+  arc.style.strokeDasharray = WX_RING_CIRC.toFixed(2);
+  arc.style.strokeDashoffset = (WX_RING_CIRC * (1 - ratio)).toFixed(2);
+  svg.append(track, arc);
+  wrap.append(svg);
+  if (isVideo) {
+    const bars = node('span', null, 'wxPauseBars');
+    bars.append(node('i'), node('i'));
+    wrap.append(bars);
+  }
+  if (onCancel) {
+    wrap.title = '点击取消发送';
+    wrap.onclick = e => { e.stopPropagation(); onCancel(); };
+  }
+  return wrap;
+}
+
+function updateOptimisticProgress(tempId, ratio) {
+  const m = entries.get(tempId);
+  if (!m) return;
+  const clamped = Math.max(0.06, Math.min(1, Number(ratio) || 0.06));
+  m._progress = clamped;
+  if (current?.id !== m.conversationId) return;
+  const arc = $('messages').querySelector('[data-id="' + tempId + '"] .wxRingArc');
+  if (arc) {
+    arc.style.strokeDashoffset = (WX_RING_CIRC * (1 - clamped)).toFixed(2);
+  }
+}
+
 function updateOptimisticUploadLabel(tempId, text, failed = false) {
   const m = entries.get(tempId);
   if (!m) return;
+  const wasFailed = Boolean(m._failed);
   m._uploadText = text;
   m._failed = failed;
-  if (current?.id === m.conversationId) rebuildMessagesDom();
+  if (current?.id === m.conversationId && (failed || wasFailed)) rebuildMessagesDom();
 }
 
 function cancelHdUpload(tempId) {
@@ -2084,23 +2499,26 @@ async function retryHdUpload(tempId) {
 async function executeHdImageUploadJob(tempId, job) {
   job.running = true;
   job.cancelled = false;
-  updateOptimisticUploadLabel(tempId, job.originalMode ? '上传原图 0%…' : '上传中 0%…', false);
+  updateOptimisticUploadLabel(tempId, '', false);
+  updateOptimisticProgress(tempId, 0.06);
   try {
     const uploaded = await uploadHdImageAsset(
       job.file,
       job.originalMode,
       job.clientRequestId,
       pct => {
-        const label = (job.originalMode ? '上传原图 ' : '上传中 ') + pct + '%';
-        updateOptimisticUploadLabel(tempId, label, false);
-        $('transfer').textContent = label + '…';
+        updateOptimisticProgress(tempId, 0.06 + (pct / 100) * 0.78);
       },
-      abortFn => { job.abort = abortFn; }
+      abortFn => {
+        job.abort = abortFn;
+        const m = entries.get(tempId);
+        if (m && current?.id === m.conversationId) rebuildMessagesDom();
+      }
     );
     job.abort = null;
-    updateOptimisticUploadLabel(tempId, '高清处理中…', false);
-    $('transfer').textContent = '服务端生成缩略图与高清预览…';
+    updateOptimisticProgress(tempId, 0.88);
     const readyStatus = await waitForHdImageReady(uploaded.imageId, job);
+    updateOptimisticProgress(tempId, 0.96);
 
     const payload = {
       conversationId: job.convId,
@@ -2144,9 +2562,7 @@ async function sendMediaFiles(fileList, mode = 'auto', opts = {}) {
   if (!files.length) return;
   if ((fileList?.length || 0) > 5) toast('单次最多发送 5 个文件，已自动截取前 5 个');
   const convId = current.id;
-  const originalMode = opts.originalMode !== undefined
-    ? Boolean(opts.originalMode)
-    : Boolean($('sendOriginalToggle')?.checked);
+  const originalMode = Boolean(opts.originalMode);
   $('attach').disabled = $('photo').disabled = $('emojiBtn').disabled = true;
   try {
     let idx = 0;
@@ -2282,12 +2698,16 @@ async function sendMediaFiles(fileList, mode = 'auto', opts = {}) {
     $('attach').disabled = $('photo').disabled = $('emojiBtn').disabled = false;
   }
 }
-$('file').onchange = handle(async ()=>{
+$('file').onchange = handle(async () => {
   const list = [...($('file').files || [])];
   $('file').value = '';
   if (!current || !list.length) return;
   const mode = $('file').accept ? 'image' : 'file';
-  await sendMediaFiles(list, mode);
+  if (mode === 'image') {
+    openImageSendQueue(list);
+  } else {
+    openFileSendQueue(list);
+  }
 });
 
 /* ---------- 1. 微信风格表情面板 & 云端自定义表情包 ---------- */
@@ -2881,7 +3301,7 @@ click('gdRowQr', () => {
   const title = current.name || current.displayName || '群聊';
   const code = 'GRP-' + String(current.id).padStart(6, '0');
   const qrPayload = `wenhechat://group/${current.id}`;
-  $('qrAvatar').replaceChildren(avatar(title, current.avatarUrl, true));
+  $('qrAvatar').replaceChildren(avatar(title, current.avatarUrl, true, current.members));
   $('qrGroupName').textContent = title;
   $('qrGroupSub').textContent = `${current.members?.length || 0} 位成员 · 企业群聊`;
   $('qrGroupCode').textContent = '群号：' + code;
@@ -2993,58 +3413,440 @@ click('groupAddConfirm', async () => {
   toast(`已邀请 ${pids.length} 位成员加入群聊`);
 });
 
-/* ---------- 2. 剪贴板 Ctrl+V 粘贴截图预览直发 ---------- */
+/* ---------- 2. 微信风格图片发送预览与内置编辑器（画笔 / 马赛克 / 文字 / 旋转 / 裁剪 / 原图） + 文件发送前编辑 ---------- */
 function formatFileSize(bytes) {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
+let pendingImgQueue = [], pendingImgIdx = 0;
+let imgEditing = false, imgEditTool = 'brush', imgEditColor = '#fa5151';
+let imgEditDrawing = false, imgEditUndoStack = [];
+let imgCropStart = null, imgCropRect = null, imgCropSnapshot = null;
+
 function clearPastePreview() {
-  pendingPasteFile = null;
-  if (pendingPasteUrl) { URL.revokeObjectURL(pendingPasteUrl); pendingPasteUrl = ''; }
+  for (const it of pendingImgQueue) {
+    if (it.url) URL.revokeObjectURL(it.url);
+  }
+  pendingImgQueue = [];
+  pendingImgIdx = 0;
+  imgEditing = false;
+  imgEditUndoStack = [];
+  imgCropStart = null;
+  imgCropRect = null;
+  imgCropSnapshot = null;
   if ($('pastePreviewImg')) $('pastePreviewImg').removeAttribute('src');
+  if ($('pasteEditCanvas')) $('pasteEditCanvas').hidden = true;
+  if ($('pastePreviewImg')) $('pastePreviewImg').hidden = false;
+  if ($('pasteEditBar')) $('pasteEditBar').hidden = true;
+  if ($('pasteSendBar')) $('pasteSendBar').hidden = false;
   if ($('pasteMeta')) $('pasteMeta').textContent = '';
 }
-function updatePasteModeHint() {
-  const hint = $('pasteModeHint');
+function syncPasteOrigLabel() {
+  const it = pendingImgQueue[pendingImgIdx];
   const orig = Boolean($('pasteOriginalToggle')?.checked);
-  const sz = pendingPasteFile ? formatFileSize(pendingPasteFile.size) : '';
-  if (!hint) return;
-  hint.textContent = orig
-    ? `原图直传 (${sz})：对方可无损下载原始字节，可能包含拍摄时间、设备与 GPS 信息`
-    : '普通发送：自动生成高清预览与缩略图，并剥离拍摄位置等元数据';
+  const totalBytes = pendingImgQueue.reduce((s, x) => s + (x.file?.size || 0), 0);
+  if ($('pasteOrigLabel')) {
+    $('pasteOrigLabel').textContent = orig ? `原图 (${formatFileSize(totalBytes)})` : '原图';
+  }
+  if ($('pasteConfirm')) {
+    $('pasteConfirm').textContent = pendingImgQueue.length > 1
+      ? `发送 (${pendingImgQueue.length})` : '发送';
+  }
+  if ($('pasteOrigWrap')) {
+    const anyHd = pendingImgQueue.some(x => isStaticHdImageFile(x.file));
+    $('pasteOrigWrap').hidden = !anyHd;
+  }
+  if (it && $('pasteTitle')) {
+    $('pasteTitle').textContent = imgEditing ? '编辑图片' : '发送图片';
+  }
 }
-function openPastePreview(file) {
-  clearPastePreview();
-  pendingPasteFile = file;
-  pendingPasteUrl = URL.createObjectURL(file);
+function renderPasteQueueItem() {
+  const it = pendingImgQueue[pendingImgIdx];
+  if (!it) return;
   const img = $('pastePreviewImg');
   img.onload = () => {
-    $('pasteMeta').textContent = `${file.name || '剪贴板截图'} · ${img.naturalWidth}×${img.naturalHeight} · ${formatFileSize(file.size)}`;
+    const tag = it.edited ? ' · 已编辑' : '';
+    $('pasteMeta').textContent = `${it.file.name || '图片'} · ${img.naturalWidth}×${img.naturalHeight} · ${formatFileSize(it.file.size)}${tag}`;
   };
-  img.src = pendingPasteUrl;
-  $('pasteMeta').textContent = `${file.name || '剪贴板截图'} · ${formatFileSize(file.size)}`;
-  if ($('pasteOriginalToggle')) {
-    $('pasteOriginalToggle').checked = Boolean($('sendOriginalToggle')?.checked);
+  img.src = it.url;
+  $('pasteMeta').textContent = `${it.file.name || '图片'} · ${formatFileSize(it.file.size)}`;
+  const multi = pendingImgQueue.length > 1;
+  if ($('pasteMultiNav')) $('pasteMultiNav').hidden = !multi;
+  if (multi) {
+    $('pasteIdxLabel').textContent = `${pendingImgIdx + 1} / ${pendingImgQueue.length}`;
+    $('pastePrevBtn').disabled = pendingImgIdx <= 0;
+    $('pasteNextBtn').disabled = pendingImgIdx >= pendingImgQueue.length - 1;
   }
-  updatePasteModeHint();
+  syncPasteOrigLabel();
+}
+function openImageSendQueue(fileList) {
+  const list = [...(fileList || [])].filter(Boolean).slice(0, 5);
+  if (!list.length) return;
+  if ((fileList?.length || 0) > 5) toast('单次最多选择 5 张图片，已自动截取前 5 张');
+  clearPastePreview();
+  pendingImgQueue = list.map(f => ({
+    file: f,
+    url: URL.createObjectURL(f),
+    edited: false,
+  }));
+  pendingImgIdx = 0;
+  if ($('pasteOriginalToggle')) $('pasteOriginalToggle').checked = false;
+  renderPasteQueueItem();
   if (!$('pasteDialog').open) $('pasteDialog').showModal();
   $('pasteConfirm').focus();
 }
-if ($('pasteOriginalToggle')) {
-  $('pasteOriginalToggle').addEventListener('change', () => {
-    if ($('sendOriginalToggle')) $('sendOriginalToggle').checked = $('pasteOriginalToggle').checked;
-    updatePasteModeHint();
+function openPastePreview(file) {
+  openImageSendQueue([file]);
+}
+
+function enterPasteEditMode() {
+  const it = pendingImgQueue[pendingImgIdx];
+  const img = $('pastePreviewImg');
+  const canvas = $('pasteEditCanvas');
+  if (!it || !img.naturalWidth || !canvas) return;
+  const maxDim = 2200;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  imgEditUndoStack = [];
+  imgCropStart = null;
+  imgCropRect = null;
+  imgCropSnapshot = null;
+  imgEditing = true;
+  imgEditTool = 'brush';
+  syncEditToolUi();
+  img.hidden = true;
+  canvas.hidden = false;
+  $('pasteSendBar').hidden = true;
+  $('pasteEditBar').hidden = false;
+  if ($('pasteMultiNav')) $('pasteMultiNav').hidden = true;
+  syncPasteOrigLabel();
+}
+function exitPasteEditMode() {
+  imgEditing = false;
+  imgEditUndoStack = [];
+  imgCropStart = null;
+  imgCropRect = null;
+  imgCropSnapshot = null;
+  $('pasteEditCanvas').hidden = true;
+  $('pastePreviewImg').hidden = false;
+  $('pasteEditBar').hidden = true;
+  $('pasteSendBar').hidden = false;
+  renderPasteQueueItem();
+}
+function pushEditUndo() {
+  const canvas = $('pasteEditCanvas');
+  const ctx = canvas.getContext('2d');
+  imgEditUndoStack.push({ w: canvas.width, h: canvas.height, data: ctx.getImageData(0, 0, canvas.width, canvas.height) });
+  if (imgEditUndoStack.length > 14) imgEditUndoStack.shift();
+}
+function syncEditToolUi() {
+  for (const b of document.querySelectorAll('#pasteEditBar [data-etool]')) {
+    b.classList.toggle('active', b.dataset.etool === imgEditTool);
+  }
+  if ($('pasteColorRow')) {
+    $('pasteColorRow').hidden = !(imgEditTool === 'brush' || imgEditTool === 'text');
+  }
+  if ($('pasteApplyCrop')) {
+    $('pasteApplyCrop').hidden = !(imgEditTool === 'crop' && imgCropRect && imgCropRect.w >= 12 && imgCropRect.h >= 12);
+  }
+}
+function canvasPointFromEvent(e) {
+  const canvas = $('pasteEditCanvas');
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * (canvas.width / Math.max(1, rect.width)))),
+    y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * (canvas.height / Math.max(1, rect.height)))),
+  };
+}
+function applyMosaicAt(ctx, canvas, x, y) {
+  const cell = Math.max(10, Math.round(Math.min(canvas.width, canvas.height) * 0.022));
+  const gx0 = Math.floor(x / cell) - 1;
+  const gy0 = Math.floor(y / cell) - 1;
+  for (let gx = gx0; gx <= gx0 + 2; gx++) {
+    for (let gy = gy0; gy <= gy0 + 2; gy++) {
+      const px = gx * cell, py = gy * cell;
+      if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) continue;
+      const bw = Math.min(cell, canvas.width - px);
+      const bh = Math.min(cell, canvas.height - py);
+      const d = ctx.getImageData(px, py, bw, bh).data;
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let i = 0; i < d.length; i += 16) {
+        r += d[i]; g += d[i + 1]; b += d[i + 2]; cnt++;
+      }
+      if (cnt > 0) {
+        ctx.fillStyle = `rgb(${Math.round(r / cnt)},${Math.round(g / cnt)},${Math.round(b / cnt)})`;
+        ctx.fillRect(px, py, bw, bh);
+      }
+    }
+  }
+}
+for (const btn of document.querySelectorAll('#pasteEditBar [data-etool]')) {
+  btn.addEventListener('click', () => {
+    if (imgCropSnapshot && imgEditTool === 'crop') {
+      const c = $('pasteEditCanvas');
+      c.getContext('2d').putImageData(imgCropSnapshot, 0, 0);
+      imgCropSnapshot = null;
+      imgCropRect = null;
+    }
+    imgEditTool = btn.dataset.etool;
+    syncEditToolUi();
   });
+}
+for (const dot of document.querySelectorAll('#pasteColorRow .wxColorDot')) {
+  dot.addEventListener('click', () => {
+    imgEditColor = dot.dataset.color || '#fa5151';
+    for (const d of document.querySelectorAll('#pasteColorRow .wxColorDot')) {
+      d.classList.toggle('active', d === dot);
+    }
+  });
+}
+click('pasteEditRotate', () => {
+  if (!imgEditing) return;
+  const canvas = $('pasteEditCanvas');
+  if (imgCropSnapshot) {
+    canvas.getContext('2d').putImageData(imgCropSnapshot, 0, 0);
+    imgCropSnapshot = null;
+    imgCropRect = null;
+  }
+  pushEditUndo();
+  const tmp = document.createElement('canvas');
+  tmp.width = canvas.height;
+  tmp.height = canvas.width;
+  const tctx = tmp.getContext('2d');
+  tctx.translate(tmp.width / 2, tmp.height / 2);
+  tctx.rotate(Math.PI / 2);
+  tctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  canvas.width = tmp.width;
+  canvas.height = tmp.height;
+  canvas.getContext('2d').drawImage(tmp, 0, 0);
+  syncEditToolUi();
+});
+click('pasteApplyCrop', () => {
+  if (!imgEditing || !imgCropRect || !imgCropSnapshot) return;
+  const canvas = $('pasteEditCanvas');
+  const ctx = canvas.getContext('2d');
+  ctx.putImageData(imgCropSnapshot, 0, 0);
+  pushEditUndo();
+  const { x, y, w, h } = imgCropRect;
+  const cropped = ctx.getImageData(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+  canvas.width = cropped.width;
+  canvas.height = cropped.height;
+  ctx.putImageData(cropped, 0, 0);
+  imgCropSnapshot = null;
+  imgCropRect = null;
+  imgEditTool = 'brush';
+  syncEditToolUi();
+});
+click('pasteEditUndo', () => {
+  if (!imgEditing) return;
+  const canvas = $('pasteEditCanvas');
+  if (imgCropSnapshot) {
+    canvas.getContext('2d').putImageData(imgCropSnapshot, 0, 0);
+    imgCropSnapshot = null;
+    imgCropRect = null;
+    syncEditToolUi();
+    return;
+  }
+  const snap = imgEditUndoStack.pop();
+  if (!snap) return;
+  canvas.width = snap.w;
+  canvas.height = snap.h;
+  canvas.getContext('2d').putImageData(snap.data, 0, 0);
+});
+if ($('pasteEditCanvas')) {
+  const ec = $('pasteEditCanvas');
+  ec.addEventListener('pointerdown', e => {
+    if (!imgEditing || e.button !== 0) return;
+    const pt = canvasPointFromEvent(e);
+    const ctx = ec.getContext('2d');
+    if (imgEditTool === 'text') {
+      const txt = prompt('输入要叠加在图片上的文字：', '');
+      if (!txt || !txt.trim()) return;
+      pushEditUndo();
+      const fs = Math.max(20, Math.round(Math.min(ec.width, ec.height) * 0.052));
+      ctx.save();
+      ctx.font = `700 ${fs}px "Microsoft YaHei", system-ui, sans-serif`;
+      ctx.fillStyle = imgEditColor;
+      ctx.shadowColor = imgEditColor === '#191919' ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.8)';
+      ctx.shadowBlur = 5;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt.trim(), Math.max(8, pt.x), Math.max(fs, pt.y));
+      ctx.restore();
+      return;
+    }
+    try { ec.setPointerCapture?.(e.pointerId); } catch {}
+    imgEditDrawing = true;
+    if (imgEditTool === 'crop') {
+      if (imgCropSnapshot) ctx.putImageData(imgCropSnapshot, 0, 0);
+      imgCropSnapshot = ctx.getImageData(0, 0, ec.width, ec.height);
+      imgCropStart = pt;
+      imgCropRect = null;
+      syncEditToolUi();
+      return;
+    }
+    pushEditUndo();
+    if (imgEditTool === 'mosaic') {
+      applyMosaicAt(ctx, ec, pt.x, pt.y);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.strokeStyle = imgEditColor;
+      ctx.lineWidth = Math.max(4, Math.round(Math.min(ec.width, ec.height) * 0.012));
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+    }
+  });
+  ec.addEventListener('pointermove', e => {
+    if (!imgEditing || !imgEditDrawing) return;
+    const pt = canvasPointFromEvent(e);
+    const ctx = ec.getContext('2d');
+    if (imgEditTool === 'crop' && imgCropStart && imgCropSnapshot) {
+      ctx.putImageData(imgCropSnapshot, 0, 0);
+      const x = Math.min(imgCropStart.x, pt.x);
+      const y = Math.min(imgCropStart.y, pt.y);
+      const w = Math.abs(pt.x - imgCropStart.x);
+      const h = Math.abs(pt.y - imgCropStart.y);
+      imgCropRect = { x, y, w, h };
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.fillRect(0, 0, ec.width, y);
+      ctx.fillRect(0, y + h, ec.width, ec.height - y - h);
+      ctx.fillRect(0, y, x, h);
+      ctx.fillRect(x + w, y, ec.width - x - w, h);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, Math.round(Math.min(ec.width, ec.height) * 0.004));
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+      syncEditToolUi();
+      return;
+    }
+    if (imgEditTool === 'mosaic') {
+      applyMosaicAt(ctx, ec, pt.x, pt.y);
+    } else {
+      ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
+    }
+  });
+  const endCanvasDraw = () => { imgEditDrawing = false; };
+  ec.addEventListener('pointerup', endCanvasDraw);
+  ec.addEventListener('pointercancel', endCanvasDraw);
+}
+click('pasteEditToggle', () => enterPasteEditMode());
+click('pasteEditCancel', () => exitPasteEditMode());
+click('pasteEditDone', async () => {
+  if (!imgEditing) return;
+  const it = pendingImgQueue[pendingImgIdx];
+  const canvas = $('pasteEditCanvas');
+  if (imgCropSnapshot) {
+    canvas.getContext('2d').putImageData(imgCropSnapshot, 0, 0);
+    imgCropSnapshot = null;
+    imgCropRect = null;
+  }
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+  if (!blob) { toast('保存编辑图片失败'); return; }
+  const baseName = (it.file.name || 'image').replace(/\.[^.]+$/, '');
+  const editedFile = new File([blob], `${baseName}_edited.png`, { type: 'image/png' });
+  if (it.url) URL.revokeObjectURL(it.url);
+  it.file = editedFile;
+  it.url = URL.createObjectURL(editedFile);
+  it.edited = true;
+  exitPasteEditMode();
+});
+click('pastePrevBtn', () => {
+  if (pendingImgIdx > 0) { pendingImgIdx--; renderPasteQueueItem(); }
+});
+click('pasteNextBtn', () => {
+  if (pendingImgIdx < pendingImgQueue.length - 1) { pendingImgIdx++; renderPasteQueueItem(); }
+});
+if ($('pasteOriginalToggle')) {
+  $('pasteOriginalToggle').addEventListener('change', syncPasteOrigLabel);
 }
 $('pasteDialog').addEventListener('close', clearPastePreview);
 click('pasteCancel', () => $('pasteDialog').close());
 click('pasteConfirm', async () => {
-  const file = pendingPasteFile;
-  if (!file || !current) return;
+  if (!pendingImgQueue.length || !current) return;
+  const filesToSend = pendingImgQueue.map(x => x.file);
   const orig = Boolean($('pasteOriginalToggle')?.checked);
   $('pasteDialog').close();
-  await sendMediaFiles([file], 'image', { originalMode: orig });
+  await sendMediaFiles(filesToSend, 'image', { originalMode: orig });
+});
+
+/* 文件发送前重命名 & 文本文件内容在线编辑 */
+let pendingFileQueue = [];
+function isEditableTextFilename(name) {
+  return /\.(txt|md|json|csv|xml|ya?ml|ini|log|env|html|css|js|ts|dart|java|kt|py|sql|sh|conf|properties)$/i.test(name || '');
+}
+function openFileSendQueue(fileList) {
+  const list = [...(fileList || [])].filter(Boolean).slice(0, 5);
+  if (!list.length) return;
+  if ((fileList?.length || 0) > 5) toast('单次最多发送 5 个文件，已自动截取前 5 个');
+  pendingFileQueue = list;
+  presentNextFileSend();
+}
+async function presentNextFileSend() {
+  const f = pendingFileQueue[0];
+  if (!f || !current) {
+    if ($('fileSendDialog').open) $('fileSendDialog').close();
+    return;
+  }
+  const fm = fileBadgeMeta(f.name);
+  $('fileSendBadge').textContent = fm.label;
+  $('fileSendBadge').className = 'fileBadge ' + fm.cls;
+  $('fileSendSize').textContent = `原始大小：${formatFileSize(f.size)}`;
+  $('fileSendQueueHint').textContent = pendingFileQueue.length > 1
+    ? `队列中还有 ${pendingFileQueue.length} 个文件待确认发送` : '可修改文件名后发送';
+  $('fileSendName').value = f.name || 'attachment.bin';
+  const canEditText = isEditableTextFilename(f.name) && f.size <= 512 * 1024;
+  $('fileTextEditWrap').hidden = !canEditText;
+  if (canEditText) {
+    try {
+      $('fileTextEditor').value = await f.text();
+    } catch {
+      $('fileTextEditWrap').hidden = true;
+    }
+  } else {
+    $('fileTextEditor').value = '';
+  }
+  if (!$('fileSendDialog').open) $('fileSendDialog').showModal();
+  $('fileSendName').focus();
+}
+click('fileSendCancel', () => {
+  pendingFileQueue = [];
+  $('fileSendDialog').close();
+});
+$('fileSendDialog').addEventListener('close', () => { pendingFileQueue = []; });
+click('fileSendConfirm', async () => {
+  const f = pendingFileQueue.shift();
+  if (!f || !current) return;
+  const cleanName = $('fileSendName').value.trim();
+  if (!cleanName || cleanName === '.' || cleanName === '..' || /[<>:"/\\|?*]/.test(cleanName)) {
+    pendingFileQueue.unshift(f);
+    throw Error('请输入合法的文件名');
+  }
+  let outFile = f;
+  if (!$('fileTextEditWrap').hidden) {
+    const editedText = $('fileTextEditor').value;
+    if (!editedText.length) {
+      pendingFileQueue.unshift(f);
+      throw Error('文本文件内容不能为空');
+    }
+    outFile = new File([editedText], cleanName, { type: f.type || 'text/plain;charset=utf-8' });
+  } else if (cleanName !== f.name) {
+    outFile = new File([f], cleanName, { type: f.type || 'application/octet-stream' });
+  }
+  const rest = [...pendingFileQueue];
+  pendingFileQueue = [];
+  $('fileSendDialog').close();
+  await sendMediaFiles([outFile], 'file');
+  if (rest.length) {
+    pendingFileQueue = rest;
+    await presentNextFileSend();
+  }
 });
 document.addEventListener('paste', e => {
   if (!current || $('thread').hidden || document.querySelector('dialog[open]')) return;
@@ -3099,17 +3901,29 @@ $('thread').addEventListener('drop', handle(async e => {
   dragDepth = 0;
   $('dropOverlay').hidden = true;
   if (!current) return;
-  const files = e.dataTransfer?.files;
-  if (!files?.length) return;
-  await sendMediaFiles(files, 'auto');
+  const files = [...(e.dataTransfer?.files || [])].filter(Boolean);
+  if (!files.length) return;
+  const allImgs = files.every(f => /^image\/(jpeg|png|webp|gif|bmp)$/i.test(f.type || ''));
+  if (allImgs) openImageSendQueue(files);
+  else openFileSendQueue(files);
 }));
 
 for (const btn of document.querySelectorAll('[data-close]')) {
   btn.onclick = () => btn.closest('dialog').close();
 }
 for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close',markRead);
+let newChatMode = 'any';
 function selection() {
-  $('picked').textContent = selected.size ? '已选 ' + selected.size + ' 人 · ' + [...selected.values()].join('、') : '选择一位联系人单聊，选择多人创建群聊';
+  if (newChatMode === 'single') {
+    $('picked').textContent = selected.size ? '已选 ' + [...selected.values()].join('、') : '选择一位联系人发起单聊';
+    $('create').textContent = '发起单聊';
+  } else if (newChatMode === 'group') {
+    $('picked').textContent = selected.size ? '已选 ' + selected.size + ' 人 · ' + [...selected.values()].join('、') : '勾选成员并填写群聊名称';
+    $('create').textContent = selected.size ? `创建群聊（${selected.size}）` : '创建群聊';
+  } else {
+    $('picked').textContent = selected.size ? '已选 ' + selected.size + ' 人 · ' + [...selected.values()].join('、') : '选择一位联系人单聊，选择多人创建群聊';
+    $('create').textContent = '开始聊天';
+  }
   $('create').disabled = !selected.size;
 }
 async function contacts() {
@@ -3122,6 +3936,12 @@ async function contacts() {
     box.type = 'checkbox';
     box.checked = selected.has(p.pid);
     box.onchange = () => {
+      if (newChatMode === 'single') {
+        selected.clear();
+        for (const other of $('choices').querySelectorAll('input[type="checkbox"]')) {
+          if (other !== box) other.checked = false;
+        }
+      }
       if (box.checked) selected.set(p.pid,p.name);
       else selected.delete(p.pid);
       selection();
@@ -3137,19 +3957,49 @@ $('person').oninput = ()=>{
   clearTimeout(queryTimer);
   queryTimer = setTimeout(handle(contacts),200);
 };
-for(const id of ['start','add']) click(id,async ()=>{
+async function openNewChatDialog(mode = 'any') {
+  closeAddMenu();
+  newChatMode = mode;
   selected.clear();
+  if ($('contactsTitle')) {
+    $('contactsTitle').textContent = mode === 'group' ? '发起群聊' : (mode === 'single' ? '发起单聊' : '新建会话');
+  }
+  $('group').hidden = mode === 'single';
+  $('group').placeholder = mode === 'group' ? '群聊名称（必填）' : '群聊名称（选中多人时必填）';
   selection();
   $('group').value = $('person').value = '';
   $('choices').replaceChildren();
   $('contacts').showModal();
   $('person').focus();
   await contacts();
+}
+click('start', () => openNewChatDialog('any'));
+$('add').addEventListener('click', e => {
+  e.stopPropagation();
+  const menu = $('addMenu');
+  if (!menu) { handle(() => openNewChatDialog('any'))(); return; }
+  const willOpen = menu.hidden;
+  menu.hidden = !willOpen;
+  $('add').setAttribute('aria-expanded', String(willOpen));
+});
+click('addMenuGroup', () => openNewChatDialog('group'));
+click('addMenuSingle', () => openNewChatDialog('single'));
+click('addMenuAdmin', () => { closeAddMenu(); switchSideTab('admin'); });
+document.addEventListener('click', e => {
+  const menu = $('addMenu');
+  if (menu && !menu.hidden && !menu.contains(e.target) && e.target !== $('add') && !$('add').contains(e.target)) {
+    closeAddMenu();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('addMenu') && !$('addMenu').hidden) closeAddMenu();
 });
 click('create',async ()=>{
-  const name = $('group').value.trim();
+  const name = newChatMode === 'single' ? '' : $('group').value.trim();
+  if (newChatMode === 'group' && !name) throw Error('请填写群聊名称');
   if (selected.size > 1 && !name) throw Error('请填写群聊名称');
-  const room = await chat('conversations',{type:name?'group':'single',name,memberPids:[...selected.keys()]});
+  const type = (newChatMode === 'group' || name || selected.size > 1) ? 'group' : 'single';
+  const room = await chat('conversations',{type,name,memberPids:[...selected.keys()]});
   $('contacts').close();
   await refresh();
   await openRoom(room);
@@ -3378,6 +4228,7 @@ function lockAdmin() {
   if ($('adminUserSearch')) $('adminUserSearch').value = '';
   if ($('adminAuthBox')) $('adminAuthBox').hidden = false;
   if ($('permissions')) $('permissions').hidden = true;
+  if ($('adminWsActions')) $('adminWsActions').hidden = true;
   for (const id of ['adminGroupList', 'adminUserList', 'whitelist']) {
     if ($(id)) $(id).replaceChildren();
   }
@@ -3389,11 +4240,17 @@ $('settings').onclose = ()=>{
 };
 click('openAdminBtn', () => {
   $('settings').close();
-  lockAdmin();
-  $('adminDialog').showModal();
-  $('secret').focus();
+  switchSideTab('admin');
 });
-$('adminDialog').addEventListener('close', lockAdmin);
+click('adminLockBtn', () => {
+  lockAdmin();
+  cancelVoiceRecording();
+  stopActiveVoice();
+  closeComposerPlusTray();
+  toast('已锁定管理面板并清除令牌');
+  if ($('secret')) $('secret').focus();
+});
+click('adminRefreshAllBtn', () => loadAdminAll());
 
 function switchAdminTab(tab) {
   adminTab = tab;
@@ -3422,13 +4279,17 @@ async function loadAdminAll() {
     chat('admin/users' + (q ? '?q=' + encodeURIComponent(q) : ''), undefined, { method: 'GET', admin }),
     chat('admin/whitelist', undefined, { method: 'GET', admin }),
   ]);
-  if (!$('adminDialog').open) return;
+  if (sideTab !== 'admin') return;
   adminTokenLive = admin;
   adminGroups = groups || [];
   adminUsers = users || [];
   adminWhitelist = wl || [];
   $('adminAuthBox').hidden = true;
   $('permissions').hidden = false;
+  if ($('adminWsActions')) $('adminWsActions').hidden = false;
+  if ($('adminStatGroups')) $('adminStatGroups').textContent = String(adminGroups.length);
+  if ($('adminStatUsers')) $('adminStatUsers').textContent = String(adminUsers.length);
+  if ($('adminStatWhitelist')) $('adminStatWhitelist').textContent = String(adminWhitelist.length);
   $('policy').textContent = restricted ? '仅白名单成员可登录。移除后立即断开聊天。' :
     '当前开放全站注册用户互通聊天。移出白名单不会禁用账号。';
   renderAdminGroups();
@@ -3965,6 +4826,9 @@ initSplitters();
 let viewerItems = [], viewerIdx = 0;
 let viewerScale = 1, viewerRotate = 0, viewerTx = 0, viewerTy = 0;
 let viewerOneToOne = false, viewerDragging = false, viewerDragX = 0, viewerDragY = 0;
+let viewerSwipeActive = false, viewerSwipeStartX = 0, viewerSwipeStartY = 0;
+const viewerPointers = new Map();
+let viewerPinchDist = 0, viewerPinchBaseScale = 1;
 let viewerHudTimer = null;
 
 function viewerCurrentItem() {
@@ -3978,9 +4842,39 @@ function showViewerHud(text) {
   clearTimeout(viewerHudTimer);
   viewerHudTimer = setTimeout(() => { hud.hidden = true; }, 900);
 }
+function clampViewerOffset(rotFit = 1) {
+  if (viewerScale <= 1.02) {
+    viewerTx = 0;
+    viewerTy = 0;
+    return;
+  }
+  const canvas = $('viewerCanvas');
+  const img = $('image');
+  if (!canvas || !img || !img.clientWidth || !img.clientHeight) return;
+  const rotated = Math.abs(viewerRotate) % 180 === 90;
+  const baseW = rotated ? img.clientHeight : img.clientWidth;
+  const baseH = rotated ? img.clientWidth : img.clientHeight;
+  const effScale = viewerScale * rotFit;
+  const overX = baseW * effScale - canvas.clientWidth;
+  const overY = baseH * effScale - canvas.clientHeight;
+  const maxTx = overX > 0 ? Math.round(overX / 2) + 24 : 0;
+  const maxTy = overY > 0 ? Math.round(overY / 2) + 12 : 0;
+  viewerTx = Math.max(-maxTx, Math.min(maxTx, viewerTx));
+  viewerTy = Math.max(-maxTy, Math.min(maxTy, viewerTy));
+}
 function applyViewerTransform(withHud = false) {
   const img = $('image');
-  img.style.transform = `translate(${viewerTx}px, ${viewerTy}px) scale(${viewerScale}) rotate(${viewerRotate}deg)`;
+  const canvas = $('viewerCanvas');
+  let rotFit = 1;
+  if (Math.abs(viewerRotate) % 180 === 90 && img.clientWidth > 0 && img.clientHeight > 0 && canvas) {
+    const availW = Math.max(120, canvas.clientWidth - 108);
+    const availH = Math.max(120, canvas.clientHeight - 28);
+    rotFit = Math.min(1, availW / img.clientHeight, availH / img.clientWidth);
+  }
+  clampViewerOffset(rotFit);
+  const effScale = Number((viewerScale * rotFit).toFixed(4));
+  img.style.transform = `translate(${viewerTx}px, ${viewerTy}px) scale(${effScale}) rotate(${viewerRotate}deg)`;
+  if (canvas) canvas.classList.toggle('zoomed', viewerScale > 1.02);
   const pct = Math.round(viewerScale * 100) + '%';
   $('viewerZoomPill').textContent = pct;
   if (withHud) showViewerHud(pct);
@@ -3994,9 +4888,9 @@ function viewerReset(withHud = false) {
   applyViewerTransform(withHud);
 }
 function viewerSetScale(next, withHud = true) {
-  viewerScale = Math.max(0.2, Math.min(8, Number(next.toFixed(3))));
+  viewerScale = Math.max(1, Math.min(8, Number(next.toFixed(3))));
   viewerOneToOne = false;
-  if (viewerScale <= 1.01) { viewerTx = 0; viewerTy = 0; }
+  if (viewerScale <= 1.02) { viewerTx = 0; viewerTy = 0; }
   applyViewerTransform(withHud);
 }
 function viewerToggleOneToOne() {
@@ -4066,6 +4960,15 @@ function renderViewerItem() {
   $('viewerNext').hidden = total <= 1;
   $('viewerPrev').disabled = viewerIdx <= 0;
   $('viewerNext').disabled = viewerIdx >= total - 1;
+  if ($('viewerBarPrev')) {
+    $('viewerBarPrev').hidden = total <= 1;
+    $('viewerBarPrev').disabled = viewerIdx <= 0;
+  }
+  if ($('viewerBarNext')) {
+    $('viewerBarNext').hidden = total <= 1;
+    $('viewerBarNext').disabled = viewerIdx >= total - 1;
+  }
+  if ($('viewerNavSep')) $('viewerNavSep').hidden = total <= 1;
   $('viewerFavSticker').hidden = !item.canFav || Boolean(item.imageAsset) || !/^https:\/\//i.test(item.url || '');
   if ($('viewerRetryBox')) $('viewerRetryBox').hidden = true;
   updateViewerOriginalBtn(item);
@@ -4193,8 +5096,17 @@ function viewerStep(delta) {
   renderViewerItem();
 }
 click('viewerClose', () => $('viewer').close());
+click('viewerMax', () => {
+  const dlg = $('viewer');
+  const max = dlg.classList.toggle('maximized');
+  $('viewerMax').textContent = max ? '❐' : '□';
+  $('viewerMax').title = max ? '还原窗口' : '最大化';
+  requestAnimationFrame(() => applyViewerTransform(false));
+});
 click('viewerPrev', () => viewerStep(-1));
 click('viewerNext', () => viewerStep(1));
+click('viewerBarPrev', () => viewerStep(-1));
+click('viewerBarNext', () => viewerStep(1));
 click('viewerZoomIn', () => viewerSetScale(viewerScale * 1.25, true));
 click('viewerZoomOut', () => viewerSetScale(viewerScale / 1.25, true));
 click('viewerOneToOne', () => viewerToggleOneToOne());
@@ -4273,21 +5185,67 @@ $('viewerStage').addEventListener('wheel', e => {
 }, { passive: false });
 $('viewerCanvas').addEventListener('dblclick', () => viewerToggleOneToOne());
 $('viewerCanvas').addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
-  viewerDragging = true;
-  viewerDragX = e.clientX - viewerTx;
-  viewerDragY = e.clientY - viewerTy;
-  $('viewerCanvas').classList.add('dragging');
+  viewerPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { $('viewerCanvas').setPointerCapture?.(e.pointerId); } catch {}
+  if (viewerPointers.size === 2) {
+    // 双指捏合缩放
+    viewerDragging = false;
+    viewerSwipeActive = false;
+    $('viewerCanvas').classList.remove('dragging');
+    const [p1, p2] = [...viewerPointers.values()];
+    viewerPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+    viewerPinchBaseScale = viewerScale;
+    return;
+  }
+  if (viewerScale > 1.02) {
+    // 仅放大状态允许在图片边界内平移查看细节
+    viewerDragging = true;
+    viewerSwipeActive = false;
+    viewerDragX = e.clientX - viewerTx;
+    viewerDragY = e.clientY - viewerTy;
+    $('viewerCanvas').classList.add('dragging');
+  } else {
+    // 100% 适应窗口状态禁止拖动乱移，改为左右滑动切换上一张/下一张
+    viewerDragging = false;
+    viewerSwipeActive = true;
+    viewerSwipeStartX = e.clientX;
+    viewerSwipeStartY = e.clientY;
+  }
 });
 $('viewerCanvas').addEventListener('pointermove', e => {
-  if (!viewerDragging) return;
+  if (viewerPointers.has(e.pointerId)) {
+    viewerPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+  if (viewerPointers.size === 2 && viewerPinchDist > 0) {
+    const [p1, p2] = [...viewerPointers.values()];
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (dist > 0) {
+      viewerSetScale(viewerPinchBaseScale * (dist / viewerPinchDist), true);
+    }
+    return;
+  }
+  if (!viewerDragging || viewerScale <= 1.02) return;
   viewerTx = Math.round(e.clientX - viewerDragX);
   viewerTy = Math.round(e.clientY - viewerDragY);
   applyViewerTransform(false);
 });
-const stopViewerDrag = () => {
+const stopViewerDrag = e => {
+  if (e && viewerPointers.has(e.pointerId)) {
+    viewerPointers.delete(e.pointerId);
+  } else if (!e) {
+    viewerPointers.clear();
+  }
+  if (viewerPointers.size < 2) viewerPinchDist = 0;
+  if (viewerSwipeActive && e && e.type === 'pointerup' && viewerScale <= 1.02 && viewerItems.length > 1) {
+    const dx = e.clientX - viewerSwipeStartX;
+    const dy = e.clientY - viewerSwipeStartY;
+    if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      viewerStep(dx < 0 ? 1 : -1);
+    }
+  }
+  viewerSwipeActive = false;
   if (!viewerDragging) return;
   viewerDragging = false;
   $('viewerCanvas').classList.remove('dragging');
@@ -4403,6 +5361,8 @@ function openMessageContextMenu(e, m) {
   } else if (m.kind === 'video') {
     items.push({ label: '播放视频', icon: 'play', action: () => openVideoPlayer(m) });
     items.push({ label: '另存为…', icon: 'download', action: () => saveMediaAs(m.imageUrl, 'WenHeChat_' + Date.now() + '.mp4') });
+  } else if (m.kind === 'voice') {
+    items.push({ label: '播放语音', icon: 'play', action: () => togglePlayVoice(m, document.querySelector(`.voiceBubble[data-voice-id="${m.id}"]`)) });
   } else if (m.kind === 'file') {
     items.push({ label: '复制文件名', icon: 'copy', action: () => copyText(m.content, '已复制文件名') });
     items.push({ label: '另存为…', icon: 'download', action: () => downloadChatFile(m) });
@@ -4556,7 +5516,7 @@ click('multiCopyBtn', async () => {
   const list = getSelectedMessagesOrdered();
   if (!list.length) return;
   const text = list.map(m => {
-    const body = m.kind === 'image' ? '[图片]' : (m.kind === 'sticker' ? '[动画表情]' : (m.kind === 'video' ? '[视频]' : (m.kind === 'file' ? '[文件] ' + m.content : m.content)));
+    const body = m.kind === 'image' ? '[图片]' : (m.kind === 'sticker' ? '[动画表情]' : (m.kind === 'video' ? '[视频]' : (m.kind === 'voice' ? '[语音]' : (m.kind === 'file' ? '[文件] ' + m.content : m.content))));
     return `${m.senderName || '对方'} (${time(m.createdAt)}):\n${body}`;
   }).join('\n\n');
   await copyText(text, `已合并复制 ${list.length} 条消息`);
@@ -4575,6 +5535,7 @@ function summarizeForwardMsg(m) {
   if (m.kind === 'image') return '[图片]';
   if (m.kind === 'sticker') return '[动画表情]';
   if (m.kind === 'video') return '[视频]';
+  if (m.kind === 'voice') return '[语音]';
   if (m.kind === 'file') return '[文件] ' + (m.content || '');
   return String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 60);
 }
@@ -4602,13 +5563,13 @@ function renderForwardChoices() {
       if (peer) seenSinglePids.add(peer.pid);
     }
     if (!q || title.toLowerCase().includes(q)) {
-      targets.push({ kind: 'room', room: r, name: title, avatarUrl: r.avatarUrl, group: r.type === 'group', tag: r.type === 'group' ? '群聊' : '最近会话' });
+      targets.push({ kind: 'room', room: r, name: title, avatarUrl: r.avatarUrl, group: r.type === 'group', members: r.members, tag: r.type === 'group' ? '群聊' : '最近会话' });
     }
   }
   for (const p of directory) {
     if (p.pid === user?.pid || seenSinglePids.has(p.pid)) continue;
     if (!q || [p.name, p.groupName].some(v => v?.toLowerCase().includes(q))) {
-      targets.push({ kind: 'person', person: p, name: p.name, avatarUrl: p.avatarUrl, group: false, tag: p.groupName || '通讯录' });
+      targets.push({ kind: 'person', person: p, name: p.name, avatarUrl: p.avatarUrl, group: false, members: null, tag: p.groupName || '通讯录' });
     }
   }
   const rows = targets.map(t => {
@@ -4619,7 +5580,7 @@ function renderForwardChoices() {
     row.style.alignItems = 'center';
     row.style.gap = '10px';
     row.style.textAlign = 'left';
-    row.append(avatar(t.name, t.avatarUrl, t.group), node('span', t.name, 'grow'));
+    row.append(avatar(t.name, t.avatarUrl, t.group, t.members), node('span', t.name, 'grow'));
     if (t.tag) row.append(node('span', t.tag, 'groupTag'));
     row.onclick = handle(async () => {
       row.disabled = true;
@@ -4692,7 +5653,12 @@ function openVideoPlayer(m) {
   $('videoPlayerTitle').textContent = (m.senderName || '视频') + (m.createdAt ? ' · ' + time(m.createdAt) : '');
   $('videoPlayerSub').textContent = formatVideoDur(m.content);
   const el = $('videoPlayerEl');
+  el.referrerPolicy = 'no-referrer';
+  el.onerror = () => {
+    if ($('videoDialog').open) toast('视频加载失败，请稍后重试或另存为播放');
+  };
   el.src = localImageCache.get(m.imageUrl) || m.imageUrl;
+  el.load();
   el.currentTime = 0;
   if (!$('videoDialog').open) $('videoDialog').showModal();
   el.play().catch(() => {});
@@ -4711,6 +5677,57 @@ $('videoDialog').addEventListener('close', () => {
   activeVideoMsg = null;
 });
 
+function cancelVideoUpload(tempId) {
+  const job = pendingVideoUploads.get(tempId);
+  if (job) {
+    job.cancelled = true;
+    try { job.abort?.(); } catch {}
+    if (job.localUrl) { try { URL.revokeObjectURL(job.localUrl); } catch {} }
+    pendingVideoUploads.delete(tempId);
+  }
+  const m = entries.get(tempId);
+  if (m) {
+    entries.delete(tempId);
+    if (current?.id === m.conversationId) rebuildMessagesDom();
+  }
+}
+
+function uploadVideoWithProgress(file, onProgress, onAbortSetter) {
+  return new Promise((resolve, reject) => {
+    const base = String(server || '').replace(/\/+$/, '');
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', base + '/api/chat/video');
+    if (token) xhr.setRequestHeader('Authorization', token);
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable && e.total > 0) {
+        onProgress?.(Math.min(99, Math.round((e.loaded * 100) / e.total)));
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.code === 0 && parsed.data?.url) {
+          resolve(parsed.data);
+          return;
+        }
+        reject(Error(parsed.message || `视频上传失败 (${xhr.status})`));
+      } catch {
+        reject(Error(`视频上传失败 (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(Error('网络异常，视频上传中断'));
+    xhr.onabort = () => {
+      const e = Error('已取消视频发送');
+      e.aborted = true;
+      reject(e);
+    };
+    onAbortSetter?.(() => xhr.abort());
+    const form = new FormData();
+    form.append('file', file, file.name || 'capture.mp4');
+    xhr.send(form);
+  });
+}
+
 async function sendVideoFile(file, durationSec) {
   if (!current || !file) return;
   if (file.size > 25 * 1024 * 1024) throw Error('视频不能超过 25 MB');
@@ -4719,6 +5736,8 @@ async function sendVideoFile(file, durationSec) {
   const tempId = --tempMsgSeq;
   const durStr = String(Math.max(1, Math.min(15, Math.round(durationSec || 1))));
   const replyId = replyTarget?.id || null;
+  const job = { localUrl, abort: null, cancelled: false };
+  pendingVideoUploads.set(tempId, job);
   if (current?.id === convId) {
     append({
       id: tempId,
@@ -4735,14 +5754,21 @@ async function sendVideoFile(file, durationSec) {
         kind: replyTarget.kind, content: replyTarget.content, recalled: false,
       } : null,
       _optimistic: true,
+      _progress: 0.06,
     });
   }
-  $('transfer').textContent = '正在上传视频…';
   $('attach').disabled = $('photo').disabled = $('emojiBtn').disabled = $('cameraBtn').disabled = true;
   try {
-    const form = new FormData();
-    form.append('file', file, file.name || 'capture.mp4');
-    const uploaded = await chat('video', form);
+    const uploaded = await uploadVideoWithProgress(
+      file,
+      pct => updateOptimisticProgress(tempId, 0.06 + (pct / 100) * 0.88),
+      abortFn => {
+        job.abort = abortFn;
+        if (current?.id === convId) rebuildMessagesDom();
+      }
+    );
+    job.abort = null;
+    updateOptimisticProgress(tempId, 0.96);
     const payload = {
       conversationId: convId,
       kind: 'video',
@@ -4753,6 +5779,7 @@ async function sendVideoFile(file, durationSec) {
     if (replyId) payload.replyToId = replyId;
     const msg = await chat('messages', payload);
     localImageCache.set(msg.imageUrl, localUrl);
+    pendingVideoUploads.delete(tempId);
     entries.delete(tempId);
     if (current?.id === convId) {
       LocalStore.upsert(convId, [msg]);
@@ -4763,10 +5790,11 @@ async function sendVideoFile(file, durationSec) {
     setReplyTarget(null);
     refresh().catch(() => {});
   } catch (err) {
+    pendingVideoUploads.delete(tempId);
     entries.delete(tempId);
     if (current?.id === convId) rebuildMessagesDom();
     URL.revokeObjectURL(localUrl);
-    throw err;
+    if (!err?.aborted && !job.cancelled) throw err;
   } finally {
     $('transfer').textContent = '';
     $('attach').disabled = $('photo').disabled = $('emojiBtn').disabled = $('cameraBtn').disabled = false;
@@ -4920,7 +5948,7 @@ function takeCamPhoto() {
     $('camReviewWrap').hidden = false;
     if ($('camOrigWrap')) {
       $('camOrigWrap').hidden = false;
-      $('camOriginalToggle').checked = Boolean($('sendOriginalToggle')?.checked);
+      $('camOriginalToggle').checked = false;
     }
     $('camReviewMeta').textContent = `高清照片 · ${w}×${h} · ${formatFileSize(camCapturedFile.size)}`;
     $('camSendBtn').textContent = '发送照片';
@@ -5045,7 +6073,7 @@ function handleCamShutterUp(e) {
     clearCamHoldTimer();
   }
 }
-click('cameraBtn', openCameraDialog);
+click('cameraBtn', () => { closeComposerPlusTray(); openCameraDialog(); });
 click('camCloseBtn', () => $('cameraDialog').close());
 $('camDeviceSelect').onchange = handle(() => startCamStream($('camDeviceSelect').value));
 $('camShutterBtn').addEventListener('pointerdown', handleCamShutterDown);

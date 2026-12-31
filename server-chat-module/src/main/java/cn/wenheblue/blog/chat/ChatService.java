@@ -1380,6 +1380,12 @@ public class ChatService {
                 throw new BizException("视频地址不合法");
             }
             content = content.length() > 60 ? content.substring(0, 60) : content;
+        } else if ("voice".equals(kind)) {
+            imageAssetId = null;
+            if (imageUrl.isEmpty() || !storage.isManagedChatMediaUrl(imageUrl)) {
+                throw new BizException("语音地址不合法");
+            }
+            content = content.length() > 20 ? content.substring(0, 20) : content;
         } else {
             throw new BizException("不支持的消息类型");
         }
@@ -1545,7 +1551,7 @@ public class ChatService {
         boolean isGroup = conversation != null && "group".equals(conversation.getType());
         String effectiveSenderName = isGroup ? displayMemberName(senderMember, user.nickname()) : user.nickname();
         boolean isImageOrSticker = "image".equals(kind) || "sticker".equals(kind);
-        boolean isMediaUrlKind = isImageOrSticker || "video".equals(kind);
+        boolean isMediaUrlKind = isImageOrSticker || "video".equals(kind) || "voice".equals(kind);
 
         ChatMessage message = new ChatMessage();
         message.setConversationId(convId);
@@ -1571,6 +1577,7 @@ public class ChatService {
                 case "image" -> "[图片]";
                 case "sticker" -> "[动画表情]";
                 case "video" -> "[视频]";
+                case "voice" -> "[语音]";
                 case "file" -> "[文件] " + content;
                 default -> content;
             };
@@ -1632,6 +1639,11 @@ public class ChatService {
         return storage.toInlineUrl(storage.uploadChatVideo(file));
     }
 
+    public String uploadVoice(SiteAuthService.AuthUser user, MultipartFile file) {
+        requireWhitelisted(user.pid());
+        return storage.toInlineUrl(storage.uploadChatVoice(file));
+    }
+
     private Map<Long, ChatMessage> loadReplyMap(List<ChatMessage> rows) {
         Set<Long> ids = rows.stream()
                 .map(ChatMessage::getReplyToId)
@@ -1651,6 +1663,7 @@ public class ChatService {
                 case "image" -> "[图片]";
                 case "sticker" -> "[动画表情]";
                 case "video" -> "[视频]";
+                case "voice" -> "[语音]";
                 case "file" -> "[文件] " + (target.getContent() == null ? "" : target.getContent());
                 default -> target.getContent() == null ? "" : target.getContent();
             };

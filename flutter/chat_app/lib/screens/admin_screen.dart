@@ -284,6 +284,67 @@ class _AdminScreenState extends State<AdminScreen> {
     });
   }
 
+  void _lockPanel() {
+    setState(() {
+      _unlocked = false;
+      _tokenCtrl.clear();
+      _groups = [];
+      _users = [];
+      _whitelist = [];
+      _tab = 0;
+    });
+    showAppSnack(context, '已锁定管理面板并清除令牌');
+  }
+
+  Widget _buildStatsRow() {
+    Widget stat(String label, int count, IconData icon) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.line2, width: 0.6),
+            boxShadow: AppColors.softShadow,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, size: 15, color: AppColors.accentFill),
+                  const SizedBox(width: 5),
+                  Text(label,
+                      style: const TextStyle(
+                          fontSize: 12, color: AppColors.slate500)),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        stat('分组', _groups.length, Icons.folder_copy_outlined),
+        const SizedBox(width: 8),
+        stat('员工', _users.length, Icons.badge_outlined),
+        const SizedBox(width: 8),
+        stat('白名单', _whitelist.length, Icons.verified_user_outlined),
+      ],
+    );
+  }
+
   Widget _card({required Widget child, EdgeInsets? padding}) {
     return Container(
       padding: padding ?? const EdgeInsets.all(16),
@@ -764,15 +825,32 @@ class _AdminScreenState extends State<AdminScreen> {
                       onPressed: () => Navigator.of(context).maybePop(),
                     ),
                     const SizedBox(width: 8),
-                    const Text(
-                      '管理员设置',
-                      style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
-                        color: AppColors.ink,
+                    const Expanded(
+                      child: Text(
+                        '管理面板',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.3,
+                          color: AppColors.ink,
+                        ),
                       ),
                     ),
+                    if (_unlocked) ...[
+                      GlassIconButton(
+                        tooltip: '刷新数据',
+                        icon: Icons.refresh_rounded,
+                        size: 36,
+                        onPressed: _busy ? null : () => _run(_reloadAll),
+                      ),
+                      const SizedBox(width: 6),
+                      GlassIconButton(
+                        tooltip: '锁定退出',
+                        icon: Icons.lock_outline_rounded,
+                        size: 36,
+                        onPressed: _busy ? null : _lockPanel,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -833,6 +911,8 @@ class _AdminScreenState extends State<AdminScreen> {
               ),
             )
           else ...[
+            _buildStatsRow(),
+            const SizedBox(height: 12),
             _buildSegBar(),
             const SizedBox(height: 14),
             if (_tab == 0)

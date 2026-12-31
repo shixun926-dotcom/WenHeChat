@@ -185,13 +185,14 @@ class LocalMessageStore {
       if (map == null) continue;
       for (final msg in map.values) {
         if (msg.id <= 0 || msg.recalled || msg.kind == 'system') continue;
-        final text = msg.kind == 'image'
-            ? '[图片] ${msg.content}'
-            : (msg.kind == 'sticker'
-                ? '[动画表情]'
-                : (msg.kind == 'video'
-                    ? '[视频]'
-                    : (msg.kind == 'file' ? '[文件] ${msg.content}' : msg.content)));
+        final text = switch (msg.kind) {
+          'image' => '[图片] ${msg.content}',
+          'sticker' => '[动画表情]',
+          'video' => '[视频]',
+          'voice' => '[语音]',
+          'file' => '[文件] ${msg.content}',
+          _ => msg.content,
+        };
         final hay = '${text.toLowerCase()} ${msg.senderName.toLowerCase()}';
         var matched = true;
         for (final token in tokens) {

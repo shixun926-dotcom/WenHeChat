@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,7 +29,10 @@ class MessageBubble extends StatelessWidget {
   final String? avatarNameOverride;
   final VoidCallback? onRetry;
   final VoidCallback? onDownload;
+  final VoidCallback? onImageTap;
   final VoidCallback? onVideoTap;
+  final VoidCallback? onVoiceTap;
+  final bool voicePlaying;
   final VoidCallback? onAvatarTap;
   final VoidCallback? onActionMenu;
   final VoidCallback? onReplyTap;
@@ -39,6 +43,9 @@ class MessageBubble extends StatelessWidget {
   final ApiClient? api;
   final String? serverBaseUrl;
   final Map<String, String>? authHeaders;
+  final double? uploadProgress;
+  final String? localVideoThumbPath;
+  final double? localVideoAspectRatio;
 
   const MessageBubble({
     super.key,
@@ -53,7 +60,10 @@ class MessageBubble extends StatelessWidget {
     this.avatarNameOverride,
     this.onRetry,
     this.onDownload,
+    this.onImageTap,
     this.onVideoTap,
+    this.onVoiceTap,
+    this.voicePlaying = false,
     this.onAvatarTap,
     this.onActionMenu,
     this.onReplyTap,
@@ -64,6 +74,9 @@ class MessageBubble extends StatelessWidget {
     this.api,
     this.serverBaseUrl,
     this.authHeaders,
+    this.uploadProgress,
+    this.localVideoThumbPath,
+    this.localVideoAspectRatio,
   });
 
   String get _imageTag =>
@@ -125,6 +138,53 @@ class MessageBubble extends StatelessWidget {
             FadeTransition(opacity: animation, child: child),
         transitionDuration: const Duration(milliseconds: 180),
         reverseTransitionDuration: const Duration(milliseconds: 140),
+      ),
+    );
+  }
+
+  Widget _buildVoice(Color foreground) {
+    final sec = (int.tryParse(message.content.trim()) ?? 1).clamp(1, 60);
+    final width = (64.0 + sec * 2.5).clamp(72.0, 196.0);
+    final wave = _VoiceWaveIcon(
+      color: foreground,
+      playing: voicePlaying,
+      pointLeft: mine,
+    );
+    final label = Text(
+      '$sec"',
+      style: TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w500,
+        color: foreground,
+      ),
+    );
+    return SizedBox(
+      width: width,
+      child: Row(
+        mainAxisAlignment:
+            mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: mine
+            ? [
+                if (message.state == MessageState.sending) ...[
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: foreground.withValues(alpha: 0.85),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                label,
+                const SizedBox(width: 8),
+                wave,
+              ]
+            : [
+                wave,
+                const SizedBox(width: 8),
+                label,
+              ],
       ),
     );
   }
@@ -202,6 +262,7 @@ class MessageBubble extends StatelessWidget {
     final isSticker = message.kind == 'sticker';
     final isImage = message.kind == 'image' || isSticker;
     final isVideo = message.kind == 'video';
+    final isVoice = message.kind == 'voice';
     final isMedia = isImage || isVideo;
     final hasReply = message.replyTo != null;
     final pureMedia = isMedia && !hasReply;
@@ -242,6 +303,8 @@ class MessageBubble extends StatelessWidget {
       body = _buildImage();
     } else if (isVideo) {
       body = _buildVideo();
+    } else if (isVoice) {
+      body = _buildVoice(foreground);
     } else {
       body = Text(
         message.content,
@@ -355,12 +418,20 @@ class MessageBubble extends StatelessWidget {
                   onTap: failed
                       ? onRetry
                       : (isImage
-                          ? () => _openImage(context)
+                          ? () {
+                              if (onImageTap != null) {
+                                onImageTap!();
+                              } else {
+                                _openImage(context);
+                              }
+                            }
                           : isVideo
                               ? onVideoTap
-                              : message.kind == 'file'
-                                  ? onDownload
-                                  : null),
+                              : isVoice
+                                  ? onVoiceTap
+                                  : message.kind == 'file'
+                                      ? onDownload
+                                      : null),
                   onLongPress: onActionMenu != null
                       ? () {
                           hapticLight();
@@ -376,13 +447,18 @@ class MessageBubble extends StatelessWidget {
                   pressedOpacity: 0.92,
                   child: AnimatedOpacity(
                     duration: const Duration(milliseconds: 180),
-                    opacity: message.state == MessageState.sending ? 0.78 : 1.0,
+                    opacity: (message.state == MessageState.sending && !isMedia)
+                        ? 0.78
+                        : 1.0,
                     child: bubble,
                   ),
                 ),
-                if (showTime ||
-                    (mine && tail) ||
-                    message.state != MessageState.sent)
+                if (!(isMedia &&
+                        !isSticker &&
+                        message.state == MessageState.sending) &&
+                    (showTime ||
+                        (mine && tail) ||
+                        message.state != MessageState.sent))
                   Padding(
                     padding: const EdgeInsets.only(top: 4, left: 2, right: 2),
                     child: Row(
@@ -562,6 +638,10 @@ class MessageBubble extends StatelessWidget {
       url: url,
       durationLabel: _formatVideoDuration(message.content),
       sending: message.state == MessageState.sending,
+      failed: message.state == MessageState.failed,
+      uploadProgress: uploadProgress,
+      initialThumbPath: localVideoThumbPath,
+      aspectRatio: localVideoAspectRatio,
     );
   }
 
@@ -688,11 +768,49 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
+    final isSendingMedia = !isSticker && message.state == MessageState.sending;
+    final isFailedMedia = !isSticker && message.state == MessageState.failed;
+    final Widget contentWidget = (isSendingMedia || isFailedMedia)
+        ? Stack(
+            alignment: Alignment.center,
+            children: [
+              image,
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black
+                      .withValues(alpha: isFailedMedia ? 0.42 : 0.28),
+                ),
+              ),
+              if (isSendingMedia)
+                _WeChatUploadRing(
+                  progress: uploadProgress ?? 0.08,
+                  size: 44,
+                  strokeWidth: 3.2,
+                  showPauseBars: false,
+                )
+              else
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppColors.redFill.withValues(alpha: 0.90),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.refresh_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
+                ),
+            ],
+          )
+        : image;
+
     final wrapped = ClipRRect(
       borderRadius: BorderRadius.circular(isSticker ? 10 : 16),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
-        child: image,
+        child: contentWidget,
       ),
     );
 
@@ -703,15 +821,144 @@ class MessageBubble extends StatelessWidget {
   }
 }
 
+/// 微信风格媒体上传进度环：半透明轨道 + 纯白顺时针进度弧；视频上传时中心显示双竖暂停符号。
+class _WeChatUploadRing extends StatelessWidget {
+  final double progress;
+  final double size;
+  final double strokeWidth;
+  final bool showPauseBars;
+
+  const _WeChatUploadRing({
+    required this.progress,
+    this.size = 44,
+    this.strokeWidth = 3.2,
+    this.showPauseBars = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final target = progress.clamp(0.06, 1.0);
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: target),
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOut,
+      builder: (_, value, __) => SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          key: ValueKey(showPauseBars ? 'wx-video-ring' : 'wx-image-ring'),
+          painter: _WeChatRingPainter(
+            progress: value,
+            strokeWidth: strokeWidth,
+            showPauseBars: showPauseBars,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WeChatRingPainter extends CustomPainter {
+  final double progress;
+  final double strokeWidth;
+  final bool showPauseBars;
+
+  const _WeChatRingPainter({
+    required this.progress,
+    required this.strokeWidth,
+    required this.showPauseBars,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - strokeWidth) / 2;
+
+    if (showPauseBars) {
+      // 视频上传圆环内层叠加极淡暗底，保证浅色画面下白色进度弧与暂停符号依然清晰
+      final bgPaint = Paint()
+        ..color = Colors.black.withValues(alpha: 0.24)
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(center, radius, bgPaint);
+    }
+
+    final trackPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.34)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..isAntiAlias = true;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    final arcPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+    final sweep = 2 * math.pi * progress.clamp(0.06, 1.0);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi / 2,
+      sweep,
+      false,
+      arcPaint,
+    );
+
+    if (showPauseBars) {
+      final barPaint = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true;
+      final barW = size.width * 0.072;
+      final barH = size.height * 0.30;
+      final gap = size.width * 0.11;
+      final barR = Radius.circular(barW / 2);
+      final leftRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx - gap / 2 - barW / 2, center.dy),
+          width: barW,
+          height: barH,
+        ),
+        barR,
+      );
+      final rightRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx + gap / 2 + barW / 2, center.dy),
+          width: barW,
+          height: barH,
+        ),
+        barR,
+      );
+      canvas.drawRRect(leftRect, barPaint);
+      canvas.drawRRect(rightRect, barPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WeChatRingPainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.strokeWidth != strokeWidth ||
+        oldDelegate.showPauseBars != showPauseBars;
+  }
+}
+
 class _VideoBubbleCard extends StatefulWidget {
   final String url;
   final String durationLabel;
   final bool sending;
+  final bool failed;
+  final double? uploadProgress;
+  final String? initialThumbPath;
+  final double? aspectRatio;
 
   const _VideoBubbleCard({
     required this.url,
     required this.durationLabel,
     required this.sending,
+    this.failed = false,
+    this.uploadProgress,
+    this.initialThumbPath,
+    this.aspectRatio,
   });
 
   @override
@@ -725,13 +972,28 @@ class _VideoBubbleCardState extends State<_VideoBubbleCard> {
   @override
   void initState() {
     super.initState();
-    _loadThumb();
+    final initThumb = widget.initialThumbPath;
+    if (initThumb != null && initThumb.isNotEmpty && File(initThumb).existsSync()) {
+      _thumbPath = initThumb;
+      if (widget.url.isNotEmpty) _thumbCache[widget.url] = initThumb;
+    } else {
+      _loadThumb();
+    }
   }
 
   @override
   void didUpdateWidget(covariant _VideoBubbleCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) _loadThumb();
+    final initThumb = widget.initialThumbPath;
+    if (initThumb != null &&
+        initThumb.isNotEmpty &&
+        _thumbPath != initThumb &&
+        File(initThumb).existsSync()) {
+      _thumbPath = initThumb;
+      if (widget.url.isNotEmpty) _thumbCache[widget.url] = initThumb;
+    } else if (oldWidget.url != widget.url) {
+      _loadThumb();
+    }
   }
 
   Future<void> _loadThumb() async {
@@ -758,11 +1020,29 @@ class _VideoBubbleCardState extends State<_VideoBubbleCard> {
   @override
   Widget build(BuildContext context) {
     final hasThumb = _thumbPath != null && File(_thumbPath!).existsSync();
+    final ratio = widget.aspectRatio;
+    final double cardW;
+    final double cardH;
+    if (ratio != null && ratio > 0) {
+      if (ratio < 0.85) {
+        cardW = 156;
+        cardH = (156 / ratio).clamp(180.0, 248.0);
+      } else if (ratio > 1.15) {
+        cardW = 224;
+        cardH = (224 / ratio).clamp(126.0, 180.0);
+      } else {
+        cardW = 188;
+        cardH = 188;
+      }
+    } else {
+      cardW = 176;
+      cardH = 220;
+    }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
       child: Container(
-        width: 216,
-        height: 156,
+        width: cardW,
+        height: cardH,
         decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
@@ -779,78 +1059,80 @@ class _VideoBubbleCardState extends State<_VideoBubbleCard> {
                 fit: BoxFit.cover,
                 filterQuality: FilterQuality.high,
               ),
-            Container(color: Colors.black.withValues(alpha: 0.22)),
+            Container(
+              color: Colors.black.withValues(
+                alpha: widget.failed ? 0.42 : (widget.sending ? 0.28 : 0.14),
+              ),
+            ),
+            const Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 44,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0x00000000), Color(0x6B000000)],
+                  ),
+                ),
+              ),
+            ),
             Center(
               child: widget.sending
-                  ? Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.58),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
+                  ? _WeChatUploadRing(
+                      progress: widget.uploadProgress ?? 0.08,
+                      size: 46,
+                      strokeWidth: 3.0,
+                      showPauseBars: true,
+                    )
+                  : widget.failed
+                      ? Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: AppColors.redFill.withValues(alpha: 0.90),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white,
+                            size: 24,
+                          ),
+                        )
+                      : Container(
+                          width: 46,
+                          height: 46,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.34),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.90),
+                              width: 1.6,
                             ),
                           ),
-                          SizedBox(width: 7),
-                          Text(
-                            '上传视频…',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white),
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            color: Colors.white,
+                            size: 28,
                           ),
-                        ],
-                      ),
-                    )
-                  : Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.54),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.85),
-                          width: 1.5,
                         ),
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 30,
-                      ),
-                    ),
             ),
             Positioned(
               right: 8,
-              bottom: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.60),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.videocam_rounded,
-                        size: 12, color: Colors.white),
-                    const SizedBox(width: 4),
-                    Text(
-                      widget.durationLabel,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
+              bottom: 6,
+              child: Text(
+                widget.durationLabel,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white,
+                  shadows: [
+                    Shadow(
+                      blurRadius: 4,
+                      color: Color(0x99000000),
+                      offset: Offset(0, 1),
                     ),
                   ],
                 ),
@@ -861,4 +1143,123 @@ class _VideoBubbleCardState extends State<_VideoBubbleCard> {
       ),
     );
   }
+}
+
+/// 微信风格三段声波图标（播放语音时逐级亮起动画）。
+class _VoiceWaveIcon extends StatefulWidget {
+  final Color color;
+  final bool playing;
+  final bool pointLeft;
+
+  const _VoiceWaveIcon({
+    required this.color,
+    required this.playing,
+    required this.pointLeft,
+  });
+
+  @override
+  State<_VoiceWaveIcon> createState() => _VoiceWaveIconState();
+}
+
+class _VoiceWaveIconState extends State<_VoiceWaveIcon>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) _ctrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _VoiceWaveIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.playing && _ctrl.isAnimating) {
+      _ctrl.stop();
+      _ctrl.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, __) {
+        final step = widget.playing ? ((_ctrl.value * 3).floor() % 3) + 1 : 3;
+        return CustomPaint(
+          size: const Size(18, 18),
+          painter: _VoiceWavePainter(
+            color: widget.color,
+            level: step,
+            pointLeft: widget.pointLeft,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _VoiceWavePainter extends CustomPainter {
+  final Color color;
+  final int level; // 1..3
+  final bool pointLeft;
+
+  const _VoiceWavePainter({
+    required this.color,
+    required this.level,
+    required this.pointLeft,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cy = size.height / 2;
+    final originX = pointLeft ? size.width - 3 : 3.0;
+    final dotPaint = Paint()..color = color;
+    canvas.drawCircle(Offset(originX, cy), 1.7, dotPaint);
+
+    final arcPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round;
+
+    final startAngle = pointLeft ? (math.pi * 0.72) : (-math.pi * 0.28);
+    const sweep = math.pi * 0.56;
+
+    if (level >= 2) {
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(originX, cy), radius: 5.5),
+        startAngle,
+        sweep,
+        false,
+        arcPaint,
+      );
+    }
+    if (level >= 3) {
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(originX, cy), radius: 9.5),
+        startAngle,
+        sweep,
+        false,
+        arcPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _VoiceWavePainter oldDelegate) =>
+      oldDelegate.level != level ||
+      oldDelegate.color != color ||
+      oldDelegate.pointLeft != pointLeft;
 }

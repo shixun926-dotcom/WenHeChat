@@ -62,15 +62,17 @@ class KeepaliveReceiver : BroadcastReceiver() {
         // 续约下一次兜底唤醒
         schedule(context)
 
-        // 若原生服务未运行或断线，尝试拉起/踢醒
-        if (!ChatNotifyService.isRunning) {
-            ChatNotifyService.sync(context, true)
-        } else if (!ChatNotifyService.wsConnected) {
-            ChatNotifyService.kickReconnect(context)
+        // 若开启常驻后台实时连接且服务未运行/断线，尝试拉起或唤醒；否则静默使用 HTTP 未读补拉（零常驻通知）
+        if (creds.bgKeepalive) {
+            if (!ChatNotifyService.isRunning) {
+                ChatNotifyService.sync(context, true)
+            } else if (!ChatNotifyService.wsConnected) {
+                ChatNotifyService.kickReconnect(context)
+            }
         }
 
-        // 若当前在后台且原生 WS 尚未连上，用 HTTP 补拉一次未读，避免漏提醒
-        if (!ChatNotifyService.activityResumed && !ChatNotifyService.wsConnected) {
+        // 若当前在后台且原生 WS 尚未连上（或用户选择静默定时轮询），用 HTTP 补拉一次未读，避免漏提醒
+        if (!ChatNotifyService.activityResumed && (!creds.bgKeepalive || !ChatNotifyService.wsConnected)) {
             val pending = goAsync()
             Thread({
                 try {

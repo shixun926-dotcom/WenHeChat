@@ -37,6 +37,8 @@ class MainActivity : FlutterActivity() {
         private const val REQ_CALL_PERM = 827
         private const val REQ_INSTALL_PERM = 828
         private const val REQ_CAPTURE = 829
+        private const val REQ_QR_SCAN = 830
+        private const val REQ_VOICE_PERM = 831
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -45,6 +47,8 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var picker: MethodChannel.Result? = null
     private var captureResult: MethodChannel.Result? = null
+    private var qrScanResult: MethodChannel.Result? = null
+    private var voiceHelper: VoiceAudioHelper? = null
     private var saveBytes: ByteArray? = null
     private var call: CallWindow? = null
 
@@ -201,7 +205,7 @@ class MainActivity : FlutterActivity() {
         // 若此前在后台超过 12 秒，且切回时原生服务已停止或已掉线，标记系统曾限制后台
         val pausedAt = ChatNotifyService.lastPausedAt
         val creds = UnreadJob.readCreds(this)
-        if (creds.alerts && creds.token.isNotBlank() && pausedAt > 0L && (now - pausedAt) >= 12_000L) {
+        if (creds.alerts && creds.bgKeepalive && creds.token.isNotBlank() && pausedAt > 0L && (now - pausedAt) >= 12_000L) {
             if (!ChatNotifyService.isRunning || !ChatNotifyService.wsConnected) {
                 ChatNotifyService.bgFreezeDetected = true
             }
@@ -238,6 +242,10 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         val ch = MethodChannel(engine.dartExecutor.binaryMessenger, "wenhe/chat")
         channel = ch
+        voiceHelper?.release()
+        voiceHelper = VoiceAudioHelper(this) { payload ->
+            channel?.invokeMethod("voicePlayback", payload)
+        }
 
         UpdateDownloadService.setListener { payload ->
             ch.invokeMethod("updateState", payload)
@@ -272,15 +280,39 @@ class MainActivity : FlutterActivity() {
                         val myPid = (args["myPid"] as? String) ?: ""
                         val proxy = (args["proxy"] as? String) ?: ""
                         val alerts = args["alerts"] == true
+                        val bgKeepalive = if (args.containsKey("bgKeepalive")) args["bgKeepalive"] == true else null
                         if (token.isBlank()) {
                             UnreadJob.clearNativeCreds(this)
                             ChatNotifyService.stop(this)
                             UnreadJob.schedule(this, false)
                         } else {
-                            UnreadJob.saveNativeCreds(this, token, baseUrl, myPid, proxy, alerts)
+                            UnreadJob.saveNativeCreds(this, token, baseUrl, myPid, proxy, alerts, bgKeepalive)
                             UnreadJob.schedule(this, alerts)
                             ChatNotifyService.sync(this, alerts)
                         }
+                    }
+                    result.success(null)
+                }
+                "syncConversationsMeta" -> {
+                    val args = method.arguments as? Map<*, *>
+                    if (args != null) {
+                        val muted = (args["mutedIds"] as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toLong() } ?: emptyList()
+                        val groups = (args["groupIds"] as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toLong() } ?: emptyList()
+                        val titles = mutableMapOf<Long, String>()
+                        (args["titles"] as? Map<*, *>)?.forEach { (k, v) ->
+                            val id = k?.toString()?.toLongOrNull()
+                            val name = v?.toString()?.trim()
+                            if (id != null && !name.isNullOrEmpty()) titles[id] = name
+                        }
+                        val unread = mutableMapOf<Long, Int>()
+                        (args["unreadByConv"] as? Map<*, *>)?.forEach { (k, v) ->
+                            val id = k?.toString()?.toLongOrNull()
+                            val n = (v as? Number)?.toInt()
+                            if (id != null && n != null) unread[id] = n
+                        }
+                        UnreadJob.syncConversationsMeta(this, muted, groups, titles, unread)
                     }
                     result.success(null)
                 }
@@ -319,17 +351,41 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "notificationStatus" -> {
+                    val creds = UnreadJob.readCreds(this)
                     result.success(
                         mapOf(
                             "permitted" to UnreadJob.notificationsPermitted(this),
                             "ignoringBattery" to UnreadJob.isIgnoringBatteryOptimizations(this),
                             "serviceRunning" to ChatNotifyService.isRunning,
                             "bgConnected" to ChatNotifyService.wsConnected,
+                            "bgKeepalive" to creds.bgKeepalive,
+                            "keepaliveChannelVisible" to ChatNotifyService.isKeepaliveChannelVisible(this),
                             "bgFreezeDetected" to ChatNotifyService.bgFreezeDetected,
                             "manufacturer" to (Build.MANUFACTURER ?: ""),
                             "oemHint" to oemBackgroundHint(),
                         )
                     )
+                }
+                "openKeepaliveChannelSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                putExtra(Settings.EXTRA_CHANNEL_ID, ChatNotifyService.KEEPALIVE_CHANNEL)
+                            }
+                            startActivity(intent)
+                        } else {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        }
+                    } catch (_: Exception) {
+                        try {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            }
+                            startActivity(intent)
+                        } catch (_: Exception) {}
+                    }
+                    result.success(null)
                 }
                 "openOemBackgroundSettings" -> {
                     openOemBackgroundSettings()
@@ -478,6 +534,17 @@ class MainActivity : FlutterActivity() {
                         result.error("camera", "无法启动相机：${ex.message ?: "请重试"}", null)
                     }
                 }
+                "scanQrCode" -> {
+                    qrScanResult?.success(null)
+                    qrScanResult = result
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent(this, QrScanActivity::class.java), REQ_QR_SCAN)
+                    } catch (ex: Exception) {
+                        qrScanResult = null
+                        result.error("qr", "无法启动扫一扫：${ex.message ?: "请重试"}", null)
+                    }
+                }
                 "playVideo" -> {
                     val url = method.argument<String>("url") ?: ""
                     val title = method.argument<String>("title") ?: "视频播放"
@@ -518,6 +585,42 @@ class MainActivity : FlutterActivity() {
                         val outPath = compressLargeImageFile(path, maxDim, quality)
                         runOnUiThread { result.success(outPath) }
                     }
+                }
+                "startVoiceRecord" -> {
+                    if (Build.VERSION.SDK_INT >= 23 &&
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_VOICE_PERM)
+                        result.success(mapOf("started" to false, "needsPermission" to true))
+                    } else {
+                        try {
+                            val res = voiceHelper?.startRecording() ?: mapOf("started" to false)
+                            result.success(res)
+                        } catch (ex: Exception) {
+                            result.error("voice", "无法开始录音：${ex.message ?: "请检查麦克风权限"}", null)
+                        }
+                    }
+                }
+                "voiceAmplitude" -> {
+                    result.success(voiceHelper?.currentAmplitude() ?: 0.0)
+                }
+                "stopVoiceRecord" -> {
+                    val cancel = method.argument<Boolean>("cancel") == true
+                    result.success(voiceHelper?.stopRecording(cancel) ?: mapOf("cancelled" to true))
+                }
+                "playVoice" -> {
+                    val url = method.argument<String>("url") ?: ""
+                    val id = method.argument<String>("id") ?: ""
+                    if (url.isBlank() || id.isBlank()) {
+                        result.error("voice", "语音参数无效", null)
+                    } else {
+                        voiceHelper?.playVoice(url, id)
+                        result.success(true)
+                    }
+                }
+                "stopVoicePlay" -> {
+                    voiceHelper?.stopPlayback()
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
@@ -677,6 +780,23 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (code == REQ_QR_SCAN) {
+            val cb = qrScanResult
+            qrScanResult = null
+            if (cb != null) {
+                if (status == Activity.RESULT_OK && data != null) {
+                    cb.success(
+                        mapOf(
+                            "text" to (data.getStringExtra("text") ?: ""),
+                            "format" to (data.getStringExtra("format") ?: "QR_CODE")
+                        )
+                    )
+                } else {
+                    cb.success(null)
+                }
+            }
+            return
+        }
         if (code != REQ_FILE) return super.onActivityResult(code, status, data)
         val result = picker ?: return
         val bytes = saveBytes
@@ -753,8 +873,11 @@ class MainActivity : FlutterActivity() {
         return try {
             retriever.setDataSource(path)
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val w = if (rot == 90 || rot == 270) rawH else rawW
+            val h = if (rot == 90 || rot == 270) rawW else rawH
             val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             val thumbPath = frame?.let {
                 val p = saveThumbBitmap(it, "local_${sha256Short("${f.absolutePath}|${f.length()}")}")
@@ -784,8 +907,14 @@ class MainActivity : FlutterActivity() {
         if (cached.isFile && cached.length() > 100L) return cached.absolutePath
         val retriever = MediaMetadataRetriever()
         return try {
-            if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
-                retriever.setDataSource(url, HashMap())
+            val isRemote = url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+            if (isRemote) {
+                val localVid = VideoPlayerActivity.cacheFileForUrl(this, url)
+                if (localVid.isFile && localVid.length() > 1024L) {
+                    retriever.setDataSource(localVid.absolutePath)
+                } else {
+                    retriever.setDataSource(url, HashMap())
+                }
             } else {
                 retriever.setDataSource(url)
             }
@@ -832,6 +961,8 @@ class MainActivity : FlutterActivity() {
         dmReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         dmReceiver = null
         UpdateDownloadService.setListener(null)
+        voiceHelper?.release()
+        voiceHelper = null
         channel = null
         call?.close()
         worker.shutdown()

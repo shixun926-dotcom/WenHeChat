@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../api.dart';
@@ -10,18 +11,32 @@ import '../models.dart';
 import '../theme.dart';
 import '../utils/sha256.dart';
 import '../utils/ui.dart';
-import '../widgets/liquid_glass.dart';
 
-/// 图片全屏专业查看器（支持分层高清预览与按需无损原图下载校验）：
-/// - 打开时优先展示缩略图占位并加载高清预览（2048px）
-/// - 仅当 imageAsset.originalAvailable == true 时显示「查看原图 (大小)」按钮，普通模式绝不显示虚假入口
-/// - 点击查看原图按需下载原始字节并执行本地 SHA-256 完整性校验；超大分辨率（>20MP）直接保存不强制全尺寸解码
-/// - 高清预览加载失败时保留缩略图并提供重试按钮
+class ImagePreviewItem {
+  final String url;
+  final String heroTag;
+  final ImageAssetSummary? imageAsset;
+  final String? thumbnailUrl;
+
+  const ImagePreviewItem({
+    required this.url,
+    required this.heroTag,
+    this.imageAsset,
+    this.thumbnailUrl,
+  });
+}
+
+/// 微信风格全屏图片查看器（支持会话内左右滑动切图 + 双指缩放 + 分层高清/原图下载校验）：
+/// - 1.0x 原比例时锁定画布位置，严禁单指乱拖画面；左右滑动直接平滑切换上一张 / 下一张图片；
+/// - 双指捏合或双击可平滑缩放至 6x，放大后方允许在图片边界内平移浏览（绝不拖出黑边）；
+/// - 轻触关闭查看器，底部对齐微信风格：左下角按需展示「查看原图 (大小)」，右下角为旋转/保存/关闭圆形按钮。
 class ImagePreviewScreen extends StatefulWidget {
   final String url;
   final String heroTag;
   final ImageAssetSummary? imageAsset;
   final String? thumbnailUrl;
+  final List<ImagePreviewItem>? items;
+  final int initialIndex;
   final Map<String, String>? authHeaders;
   final ApiClient? api;
   final String? serverBaseUrl;
@@ -32,6 +47,8 @@ class ImagePreviewScreen extends StatefulWidget {
     required this.heroTag,
     this.imageAsset,
     this.thumbnailUrl,
+    this.items,
+    this.initialIndex = 0,
     this.authHeaders,
     this.api,
     this.serverBaseUrl,
@@ -41,44 +58,51 @@ class ImagePreviewScreen extends StatefulWidget {
   State<ImagePreviewScreen> createState() => _ImagePreviewScreenState();
 }
 
-class _ImagePreviewScreenState extends State<ImagePreviewScreen>
-    with SingleTickerProviderStateMixin {
-  final TransformationController _ctrl = TransformationController();
-  late final AnimationController _animCtrl;
-  Animation<Matrix4>? _matrixAnim;
-  Offset _doubleTapLocalPos = Offset.zero;
-  double _currentScale = 1.0;
+class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
+  late final List<ImagePreviewItem> _gallery;
+  late final PageController _pageCtrl;
+  late int _currentIndex;
+
+  bool _isZoomed = false;
   bool _showChrome = true;
   bool _saving = false;
-  bool _loadingOriginal = false;
-  double? _originalProgress;
-  Uint8List? _originalBytes;
-  bool _originalVerified = false;
-  bool _previewFailed = false;
-  int _previewRetryKey = 0;
+  final Map<int, int> _quarterTurnsByPage = {};
+  final Map<int, Uint8List> _originalBytesByPage = {};
+  final Map<int, bool> _originalVerifiedByPage = {};
+  final Map<int, bool> _loadingOriginalByPage = {};
+  final Map<int, double?> _originalProgressByPage = {};
+  final Map<int, bool> _previewFailedByPage = {};
+  final Map<int, int> _retryKeyByPage = {};
+  final Map<int, GlobalKey<_GalleryPhotoPageState>> _pageKeys = {};
 
   @override
   void initState() {
     super.initState();
-    _animCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-    )..addListener(() {
-        if (_matrixAnim != null) {
-          _ctrl.value = _matrixAnim!.value;
-          _syncScale();
-        }
-      });
-    _ctrl.addListener(_syncScale);
+    final incoming = widget.items;
+    if (incoming != null && incoming.isNotEmpty) {
+      _gallery = incoming;
+      _currentIndex = widget.initialIndex.clamp(0, incoming.length - 1);
+    } else {
+      _gallery = [
+        ImagePreviewItem(
+          url: widget.url,
+          heroTag: widget.heroTag,
+          imageAsset: widget.imageAsset,
+          thumbnailUrl: widget.thumbnailUrl,
+        ),
+      ];
+      _currentIndex = 0;
+    }
+    _pageCtrl = PageController(initialPage: _currentIndex);
   }
 
   @override
   void dispose() {
-    _ctrl.removeListener(_syncScale);
-    _animCtrl.dispose();
-    _ctrl.dispose();
+    _pageCtrl.dispose();
     super.dispose();
   }
+
+  ImagePreviewItem get _activeItem => _gallery[_currentIndex];
 
   Map<String, String> get _headers =>
       widget.authHeaders ?? widget.api?.authHeaders ?? const {};
@@ -93,29 +117,29 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
     return s.startsWith('/') ? '$base$s' : '$base/$s';
   }
 
-  String get _resolvedPreviewUrl {
-    final a = widget.imageAsset;
+  String _previewUrlOf(ImagePreviewItem item) {
+    final a = item.imageAsset;
     if (a != null) {
       return _resolve(a.previewUrl ?? '/api/images/${a.imageId}/preview');
     }
-    return _resolve(widget.url);
+    return _resolve(item.url);
   }
 
-  String get _resolvedThumbUrl {
-    if ((widget.thumbnailUrl ?? '').isNotEmpty) {
-      return _resolve(widget.thumbnailUrl);
+  String _thumbUrlOf(ImagePreviewItem item) {
+    if ((item.thumbnailUrl ?? '').isNotEmpty) {
+      return _resolve(item.thumbnailUrl);
     }
-    final a = widget.imageAsset;
+    final a = item.imageAsset;
     if (a != null) {
       return _resolve(a.thumbnailUrl ?? '/api/images/${a.imageId}/thumbnail');
     }
     return '';
   }
 
-  bool get _hasOriginal =>
-      widget.imageAsset != null &&
-      widget.imageAsset!.originalAvailable &&
-      (widget.imageAsset!.originalUrl?.isNotEmpty ?? false);
+  bool _hasOriginalOf(ImagePreviewItem item) =>
+      item.imageAsset != null &&
+      item.imageAsset!.originalAvailable &&
+      (item.imageAsset!.originalUrl?.isNotEmpty ?? false);
 
   static String _formatSize(int bytes) {
     if (bytes <= 0) return '';
@@ -124,52 +148,13 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
-  void _syncScale() {
-    final s = _ctrl.value.getMaxScaleOnAxis();
-    if ((s - _currentScale).abs() > 0.01 && mounted) {
-      setState(() => _currentScale = s);
-    }
-  }
-
-  void _animateTo(Matrix4 target) {
-    _animCtrl.stop();
-    _matrixAnim = Matrix4Tween(begin: _ctrl.value, end: target).animate(
-      CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic),
-    );
-    _animCtrl.forward(from: 0);
-  }
-
-  void _resetZoom() => _animateTo(Matrix4.identity());
-
-  void _zoomBy(double factor) {
-    final size = MediaQuery.sizeOf(context);
-    final focal = Offset(size.width / 2, size.height / 2);
-    final nextScale = (_currentScale * factor).clamp(1.0, 8.0).toDouble();
-    if ((nextScale - 1.0).abs() < 0.04) {
-      _resetZoom();
-      return;
-    }
-    final dx = focal.dx - focal.dx * nextScale;
-    final dy = focal.dy - focal.dy * nextScale;
-    final target = Matrix4.identity()
-      ..translate(dx, dy)
-      ..scale(nextScale);
-    _animateTo(target);
-  }
-
-  void _handleDoubleTap() {
-    if (_currentScale > 1.15) {
-      _resetZoom();
-      return;
-    }
-    const targetScale = 3.0;
-    final pos = _doubleTapLocalPos;
-    final dx = pos.dx - pos.dx * targetScale;
-    final dy = pos.dy - pos.dy * targetScale;
-    final target = Matrix4.identity()
-      ..translate(dx, dy)
-      ..scale(targetScale);
-    _animateTo(target);
+  void _rotateCurrent() {
+    final idx = _currentIndex;
+    _pageKeys[idx]?.currentState?.resetZoom();
+    setState(() {
+      _isZoomed = false;
+      _quarterTurnsByPage[idx] = ((_quarterTurnsByPage[idx] ?? 0) + 1) % 4;
+    });
   }
 
   Future<DownloadedImage> _fetchAuthorized(
@@ -213,12 +198,17 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
     );
   }
 
-  Future<void> _loadOriginal() async {
-    if (!_hasOriginal || _loadingOriginal || _originalBytes != null) return;
-    final asset = widget.imageAsset!;
+  Future<void> _loadOriginal(int idx) async {
+    final item = _gallery[idx];
+    if (!_hasOriginalOf(item) ||
+        _loadingOriginalByPage[idx] == true ||
+        _originalBytesByPage.containsKey(idx)) {
+      return;
+    }
+    final asset = item.imageAsset!;
     setState(() {
-      _loadingOriginal = true;
-      _originalProgress = 0;
+      _loadingOriginalByPage[idx] = true;
+      _originalProgressByPage[idx] = 0;
     });
     try {
       final dl = await _fetchAuthorized(
@@ -228,17 +218,17 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
         onProgress: (received, total) {
           if (!mounted) return;
           setState(() {
-            _originalProgress = total > 0 ? (received / total).clamp(0.0, 0.99) : null;
+            _originalProgressByPage[idx] =
+                total > 0 ? (received / total).clamp(0.0, 0.99) : null;
           });
         },
       );
       if (!mounted) return;
       final pixels = asset.width * asset.height;
       if (pixels > 20000000) {
-        // 超大尺寸原图不强制移动端全尺寸解码，直接无损保存文件防止 OOM
         setState(() {
-          _loadingOriginal = false;
-          _originalVerified = dl.verified;
+          _loadingOriginalByPage[idx] = false;
+          _originalVerifiedByPage[idx] = dl.verified;
         });
         await _saveBytesToDevice(
           dl.bytes,
@@ -249,10 +239,10 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
         return;
       }
       setState(() {
-        _originalBytes = dl.bytes;
-        _originalVerified = dl.verified;
-        _loadingOriginal = false;
-        _originalProgress = null;
+        _originalBytesByPage[idx] = dl.bytes;
+        _originalVerifiedByPage[idx] = dl.verified;
+        _loadingOriginalByPage[idx] = false;
+        _originalProgressByPage.remove(idx);
       });
       showAppSnack(
         context,
@@ -260,12 +250,12 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
       );
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _loadingOriginal = false);
+        setState(() => _loadingOriginalByPage[idx] = false);
         showAppSnack(context, e.message);
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _loadingOriginal = false);
+        setState(() => _loadingOriginalByPage[idx] = false);
         showAppSnack(context, '加载原图失败，请稍后重试');
       }
     }
@@ -302,16 +292,21 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
 
   Future<void> _saveCurrentImage() async {
     if (_saving) return;
+    final idx = _currentIndex;
+    final item = _gallery[idx];
     setState(() => _saving = true);
     try {
-      final asset = widget.imageAsset;
-      if (asset != null && _hasOriginal) {
-        if (_originalBytes != null) {
+      final asset = item.imageAsset;
+      if (asset != null && _hasOriginalOf(item)) {
+        final cachedBytes = _originalBytesByPage[idx];
+        if (cachedBytes != null) {
           await _saveBytesToDevice(
-            _originalBytes!,
+            cachedBytes,
             'image/jpeg',
             preferredName: asset.originalFilename,
-            verifiedMsg: _originalVerified ? '原图已保存（SHA-256 校验通过）' : '原图已保存',
+            verifiedMsg: _originalVerifiedByPage[idx] == true
+                ? '原图已保存（SHA-256 校验通过）'
+                : '原图已保存',
           );
           return;
         }
@@ -329,7 +324,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
         return;
       }
 
-      final targetUrl = _resolvedPreviewUrl;
+      final targetUrl = _previewUrlOf(item);
       if (!targetUrl.startsWith('http')) return;
       final dl = await _fetchAuthorized(targetUrl);
       await _saveBytesToDevice(
@@ -347,26 +342,408 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
     }
   }
 
-  Widget _buildMainImage() {
-    if (_originalBytes != null) {
+  Widget _wxCircleButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+    bool busy = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xA626282E),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+                width: 0.6,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: busy
+                ? const SizedBox(
+                    width: 17,
+                    height: 17,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(icon, color: Colors.white, size: 20),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pad = MediaQuery.paddingOf(context);
+    final item = _activeItem;
+    final asset = item.imageAsset;
+    final hasOrig = _hasOriginalOf(item);
+    final origBytes = _originalBytesByPage[_currentIndex];
+    final origVerified = _originalVerifiedByPage[_currentIndex] == true;
+    final loadingOrig = _loadingOriginalByPage[_currentIndex] == true;
+    final origProgress = _originalProgressByPage[_currentIndex];
+    final previewFailed = _previewFailedByPage[_currentIndex] == true;
+    final origSizeStr = asset?.originalSizeBytes != null
+        ? _formatSize(asset!.originalSizeBytes!)
+        : '';
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.black,
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: PageView.builder(
+                controller: _pageCtrl,
+                itemCount: _gallery.length,
+                physics: _isZoomed
+                    ? const NeverScrollableScrollPhysics()
+                    : const BouncingScrollPhysics(),
+                onPageChanged: (idx) {
+                  setState(() {
+                    _currentIndex = idx;
+                    _isZoomed = false;
+                  });
+                },
+                itemBuilder: (context, idx) {
+                  final pageKey = _pageKeys.putIfAbsent(
+                    idx,
+                    () => GlobalKey<_GalleryPhotoPageState>(),
+                  );
+                  final pageItem = _gallery[idx];
+                  return _GalleryPhotoPage(
+                    key: pageKey,
+                    item: pageItem,
+                    previewUrl: _previewUrlOf(pageItem),
+                    thumbUrl: _thumbUrlOf(pageItem),
+                    headers: _headers,
+                    quarterTurns: _quarterTurnsByPage[idx] ?? 0,
+                    originalBytes: _originalBytesByPage[idx],
+                    retryKey: _retryKeyByPage[idx] ?? 0,
+                    topInset: pad.top + 8,
+                    bottomInset: pad.bottom + 68,
+                    onZoomChanged: (zoomed) {
+                      if (idx == _currentIndex && zoomed != _isZoomed && mounted) {
+                        setState(() => _isZoomed = zoomed);
+                      }
+                    },
+                    onSingleTap: () {
+                      if (!_isZoomed) {
+                        Navigator.of(context).maybePop();
+                      } else {
+                        setState(() => _showChrome = !_showChrome);
+                      }
+                    },
+                    onPreviewFailedChanged: (failed) {
+                      if (_previewFailedByPage[idx] != failed && mounted) {
+                        setState(() => _previewFailedByPage[idx] = failed);
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+            if (_showChrome && _gallery.length > 1)
+              Positioned(
+                top: pad.top + 12,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0x8A1C1E24),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '${_currentIndex + 1} / ${_gallery.length}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (previewFailed && origBytes == null)
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: pad.bottom + 76,
+                child: Center(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xDD181B22),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          '高清预览加载失败',
+                          style: TextStyle(fontSize: 12.5, color: Colors.white),
+                        ),
+                        const SizedBox(width: 10),
+                        GestureDetector(
+                          onTap: () => setState(() {
+                            _previewFailedByPage[_currentIndex] = false;
+                            _retryKeyByPage[_currentIndex] =
+                                (_retryKeyByPage[_currentIndex] ?? 0) + 1;
+                          }),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              '重试',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (_showChrome)
+              Positioned(
+                left: 18,
+                right: 18,
+                bottom: 0,
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 18),
+                    child: Row(
+                      children: [
+                        if (hasOrig)
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: (loadingOrig || origBytes != null)
+                                  ? null
+                                  : () => _loadOriginal(_currentIndex),
+                              child: Container(
+                                height: 38,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 14),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: origBytes != null
+                                      ? const Color(0xCC1E5E35)
+                                      : const Color(0xA626282E),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: origBytes != null
+                                        ? const Color(0xFF4ADE80)
+                                            .withValues(alpha: 0.45)
+                                        : Colors.white.withValues(alpha: 0.16),
+                                    width: 0.7,
+                                  ),
+                                ),
+                                child: Text(
+                                  origBytes != null
+                                      ? (origVerified ? '已加载原图 ✓' : '已加载原图')
+                                      : (loadingOrig
+                                          ? (origProgress != null
+                                              ? '下载原图 ${(origProgress * 100).round()}%…'
+                                              : '下载原图中…')
+                                          : (origSizeStr.isNotEmpty
+                                              ? '查看原图 ($origSizeStr)'
+                                              : '查看原图')),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        const Spacer(),
+                        _wxCircleButton(
+                          icon: Icons.rotate_right_rounded,
+                          tooltip: '旋转 90°',
+                          onTap: _rotateCurrent,
+                        ),
+                        const SizedBox(width: 12),
+                        _wxCircleButton(
+                          icon: Icons.download_rounded,
+                          tooltip: hasOrig ? '保存原图' : '保存图片',
+                          busy: _saving,
+                          onTap: _saving ? null : _saveCurrentImage,
+                        ),
+                        const SizedBox(width: 12),
+                        _wxCircleButton(
+                          icon: Icons.close_rounded,
+                          tooltip: '关闭',
+                          onTap: () => Navigator.of(context).maybePop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GalleryPhotoPage extends StatefulWidget {
+  final ImagePreviewItem item;
+  final String previewUrl;
+  final String thumbUrl;
+  final Map<String, String> headers;
+  final int quarterTurns;
+  final Uint8List? originalBytes;
+  final int retryKey;
+  final double topInset;
+  final double bottomInset;
+  final ValueChanged<bool> onZoomChanged;
+  final VoidCallback onSingleTap;
+  final ValueChanged<bool> onPreviewFailedChanged;
+
+  const _GalleryPhotoPage({
+    super.key,
+    required this.item,
+    required this.previewUrl,
+    required this.thumbUrl,
+    required this.headers,
+    required this.quarterTurns,
+    required this.originalBytes,
+    required this.retryKey,
+    required this.topInset,
+    required this.bottomInset,
+    required this.onZoomChanged,
+    required this.onSingleTap,
+    required this.onPreviewFailedChanged,
+  });
+
+  @override
+  State<_GalleryPhotoPage> createState() => _GalleryPhotoPageState();
+}
+
+class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
+    with SingleTickerProviderStateMixin {
+  final TransformationController _ctrl = TransformationController();
+  late final AnimationController _animCtrl;
+  Animation<Matrix4>? _matrixAnim;
+  Offset _doubleTapPos = Offset.zero;
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 210),
+    )..addListener(() {
+        if (_matrixAnim != null) {
+          _ctrl.value = _matrixAnim!.value;
+          _syncZoom();
+        }
+      });
+    _ctrl.addListener(_syncZoom);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_syncZoom);
+    _animCtrl.dispose();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _syncZoom() {
+    final s = _ctrl.value.getMaxScaleOnAxis();
+    final nextZoomed = s > 1.03;
+    if (nextZoomed != _zoomed) {
+      setState(() => _zoomed = nextZoomed);
+      widget.onZoomChanged(nextZoomed);
+    }
+  }
+
+  void resetZoom() {
+    _animateTo(Matrix4.identity());
+  }
+
+  void _animateTo(Matrix4 target) {
+    _animCtrl.stop();
+    _matrixAnim = Matrix4Tween(begin: _ctrl.value, end: target).animate(
+      CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic),
+    );
+    _animCtrl.forward(from: 0);
+  }
+
+  void _handleDoubleTap() {
+    if (_zoomed) {
+      resetZoom();
+      return;
+    }
+    const targetScale = 2.8;
+    final pos = _doubleTapPos;
+    final dx = pos.dx - pos.dx * targetScale;
+    final dy = pos.dy - pos.dy * targetScale;
+    final target = Matrix4.identity()
+      ..translate(dx, dy)
+      ..scale(targetScale);
+    _animateTo(target);
+  }
+
+  Widget _buildImage() {
+    if (widget.originalBytes != null) {
       return Image.memory(
-        _originalBytes!,
+        widget.originalBytes!,
         fit: BoxFit.contain,
         filterQuality: FilterQuality.high,
         gaplessPlayback: true,
       );
     }
-    final previewUrl = _resolvedPreviewUrl;
-    final thumbUrl = _resolvedThumbUrl;
-    final headers = _headers.isEmpty ? null : _headers;
+    final headers = widget.headers.isEmpty ? null : widget.headers;
 
     Widget thumbFallback({bool showSpinner = false}) {
-      if (thumbUrl.isNotEmpty && thumbUrl.startsWith('http')) {
+      if (widget.thumbUrl.isNotEmpty && widget.thumbUrl.startsWith('http')) {
         return Stack(
           alignment: Alignment.center,
           children: [
             Image.network(
-              thumbUrl,
+              widget.thumbUrl,
               headers: headers,
               fit: BoxFit.contain,
               filterQuality: FilterQuality.high,
@@ -384,8 +761,8 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
                   shape: BoxShape.circle,
                 ),
                 child: const SizedBox(
-                  width: 24,
-                  height: 24,
+                  width: 22,
+                  height: 22,
                   child: CircularProgressIndicator(
                     strokeWidth: 2.2,
                     color: Colors.white,
@@ -397,11 +774,11 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
       }
       if (showSpinner) {
         return const SizedBox(
-          width: 36,
-          height: 36,
+          width: 34,
+          height: 34,
           child: CircularProgressIndicator(
-            strokeWidth: 2.5,
-            color: AppColors.slate300,
+            strokeWidth: 2.4,
+            color: Colors.white70,
           ),
         );
       }
@@ -410,35 +787,32 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
         children: [
           Icon(Icons.broken_image_outlined, size: 40, color: AppColors.slate500),
           SizedBox(height: 10),
-          Text('图片加载失败', style: TextStyle(fontSize: 13, color: AppColors.slate400)),
+          Text('图片加载失败',
+              style: TextStyle(fontSize: 13, color: AppColors.slate400)),
         ],
       );
     }
 
     return Image.network(
-      previewUrl,
-      key: ValueKey('preview-$previewUrl-$_previewRetryKey'),
+      widget.previewUrl,
+      key: ValueKey('preview-${widget.previewUrl}-${widget.retryKey}'),
       headers: headers,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.high,
       gaplessPlayback: true,
       loadingBuilder: (context, child, progress) {
         if (progress == null) {
-          if (_previewFailed) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && _previewFailed) setState(() => _previewFailed = false);
-            });
-          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onPreviewFailedChanged(false);
+          });
           return child;
         }
         return thumbFallback(showSpinner: true);
       },
       errorBuilder: (_, __, ___) {
-        if (!_previewFailed) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && !_previewFailed) setState(() => _previewFailed = true);
-          });
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onPreviewFailedChanged(true);
+        });
         return thumbFallback(showSpinner: false);
       },
     );
@@ -447,296 +821,41 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen>
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
-    final pct = (_currentScale * 100).round();
-    final asset = widget.imageAsset;
-    final origSizeStr = asset?.originalSizeBytes != null
-        ? _formatSize(asset!.originalSizeBytes!)
-        : '';
-
-    return Scaffold(
-      backgroundColor: AppColors.slate950,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => _showChrome = !_showChrome),
-              onDoubleTapDown: (d) => _doubleTapLocalPos = d.localPosition,
-              onDoubleTap: _handleDoubleTap,
-              child: InteractiveViewer(
-                transformationController: _ctrl,
-                minScale: 0.8,
-                maxScale: 8.0,
-                panEnabled: true,
-                scaleEnabled: true,
-                boundaryMargin: EdgeInsets.symmetric(
-                  horizontal: screen.width * 0.5,
-                  vertical: screen.height * 0.5,
-                ),
-                clipBehavior: Clip.none,
-                child: SizedBox(
-                  width: screen.width,
-                  height: screen.height,
-                  child: Center(
-                    child: Hero(
-                      tag: widget.heroTag,
-                      child: _buildMainImage(),
-                    ),
-                  ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onSingleTap,
+      onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
+      onDoubleTap: _handleDoubleTap,
+      child: InteractiveViewer(
+        transformationController: _ctrl,
+        minScale: 1.0,
+        maxScale: 6.0,
+        // 1.0x 原比例时禁止单指拖动（交给 PageView 左右切换图片），仅双指缩放/放大后才允许边界内平移
+        panEnabled: _zoomed,
+        scaleEnabled: true,
+        boundaryMargin: EdgeInsets.zero,
+        onInteractionEnd: (_) {
+          if (_ctrl.value.getMaxScaleOnAxis() <= 1.03) {
+            _ctrl.value = Matrix4.identity();
+            _syncZoom();
+          }
+        },
+        child: SizedBox(
+          width: screen.width,
+          height: screen.height,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(0, widget.topInset, 0, widget.bottomInset),
+            child: Center(
+              child: Hero(
+                tag: widget.item.heroTag,
+                child: RotatedBox(
+                  quarterTurns: widget.quarterTurns,
+                  child: _buildImage(),
                 ),
               ),
             ),
           ),
-          if (_previewFailed && _originalBytes == null)
-            Positioned(
-              left: 24,
-              right: 24,
-              bottom: 92,
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xDD181B22),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      width: 0.7,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        '高清预览加载失败',
-                        style: TextStyle(fontSize: 12.5, color: Colors.white),
-                      ),
-                      const SizedBox(width: 10),
-                      GestureDetector(
-                        onTap: () => setState(() {
-                          _previewFailed = false;
-                          _previewRetryKey++;
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AppColors.accent,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Text(
-                            '重试',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          if (_showChrome)
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    GlassIconButton(
-                      tooltip: '关闭',
-                      icon: Icons.close_rounded,
-                      dark: true,
-                      size: 42,
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    const Spacer(),
-                    if (_originalBytes != null)
-                      Container(
-                        margin: const EdgeInsets.only(right: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: const Color(0xCC1E5E35),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            width: 0.6,
-                          ),
-                        ),
-                        child: Text(
-                          _originalVerified ? '原图 · SHA-256 ✓' : '无损原图',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 11, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.48),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          width: 0.6,
-                        ),
-                      ),
-                      child: Text(
-                        '$pct%',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (_showChrome)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_hasOriginal)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: (_loadingOriginal || _originalBytes != null)
-                                  ? null
-                                  : _loadOriginal,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 16, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: _originalBytes != null
-                                      ? const Color(0xCC1E5E35)
-                                      : const Color(0xCC1A2233),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: _originalBytes != null
-                                        ? const Color(0xFF4ADE80)
-                                            .withValues(alpha: 0.55)
-                                        : AppColors.accent
-                                            .withValues(alpha: 0.65),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: Text(
-                                  _originalBytes != null
-                                      ? (_originalVerified
-                                          ? '已加载原图 ✓'
-                                          : '已加载原图')
-                                      : (_loadingOriginal
-                                          ? (_originalProgress != null
-                                              ? '下载原图 ${(_originalProgress! * 100).round()}%…'
-                                              : '下载原图中…')
-                                          : (origSizeStr.isNotEmpty
-                                              ? '查看原图 ($origSizeStr)'
-                                              : '查看原图')),
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: const Color(0xCC181B22),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              width: 0.6,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: '缩小',
-                                visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.zoom_out_rounded,
-                                    color: Colors.white, size: 22),
-                                onPressed: () => _zoomBy(0.75),
-                              ),
-                              IconButton(
-                                tooltip: '放大',
-                                visualDensity: VisualDensity.compact,
-                                icon: const Icon(Icons.zoom_in_rounded,
-                                    color: Colors.white, size: 22),
-                                onPressed: () => _zoomBy(1.4),
-                              ),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(999),
-                                onTap: _resetZoom,
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 7),
-                                  child: Text(
-                                    '还原',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                width: 1,
-                                height: 18,
-                                margin:
-                                    const EdgeInsets.symmetric(horizontal: 4),
-                                color: Colors.white.withValues(alpha: 0.18),
-                              ),
-                              IconButton(
-                                tooltip: _hasOriginal ? '保存原图' : '保存图片',
-                                visualDensity: VisualDensity.compact,
-                                icon: _saving
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(Icons.download_rounded,
-                                        color: Colors.white, size: 21),
-                                onPressed: _saving ? null : _saveCurrentImage,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }

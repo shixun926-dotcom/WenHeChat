@@ -69,6 +69,87 @@ class ApiClient {
     }
   }
 
+  /// 分片写入 Multipart 请求并上报真实上传进度（0.0 ~ 1.0），兼容代理与超时配置。
+  Future<http.Response> _sendMultipartWithProgress(
+    http.MultipartRequest request,
+    int seconds, {
+    void Function(double progress)? onProgress,
+  }) async {
+    if (onProgress == null) {
+      return _send(request, seconds);
+    }
+    final client = transport();
+    try {
+      final totalBytes = request.contentLength;
+      final bodyStream = request.finalize();
+      final req = await client
+          .openUrl(request.method, request.url)
+          .timeout(const Duration(seconds: 20));
+      req.followRedirects = false;
+      request.headers.forEach((k, v) => req.headers.set(k, v));
+      if (totalBytes > 0) {
+        req.contentLength = totalBytes;
+      }
+      var sent = 0;
+      var lastEmitMs = 0;
+      var unflushed = 0;
+      onProgress(0.02);
+      const sliceSize = 64 * 1024;
+      await for (final chunk in bodyStream) {
+        if (chunk.length <= sliceSize) {
+          req.add(chunk);
+          sent += chunk.length;
+          unflushed += chunk.length;
+          if (unflushed >= 128 * 1024) {
+            await req.flush();
+            unflushed = 0;
+          }
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (totalBytes > 0 && (now - lastEmitMs >= 45 || sent >= totalBytes)) {
+            lastEmitMs = now;
+            onProgress((sent / totalBytes).clamp(0.02, 0.99));
+          }
+        } else {
+          for (var off = 0; off < chunk.length; off += sliceSize) {
+            final end =
+                (off + sliceSize < chunk.length) ? off + sliceSize : chunk.length;
+            req.add(chunk.sublist(off, end));
+            sent += (end - off);
+            unflushed += (end - off);
+            if (unflushed >= 128 * 1024 || end >= chunk.length) {
+              await req.flush();
+              unflushed = 0;
+            }
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (totalBytes > 0 &&
+                (now - lastEmitMs >= 45 || sent >= totalBytes)) {
+              lastEmitMs = now;
+              onProgress((sent / totalBytes).clamp(0.02, 0.99));
+            }
+          }
+        }
+      }
+      final httpResp = await req.close().timeout(Duration(seconds: seconds));
+      onProgress(1.0);
+      final respBytes = await httpResp.fold<BytesBuilder>(
+        BytesBuilder(copy: false),
+        (b, chunk) => b..add(chunk),
+      );
+      final headers = <String, String>{};
+      httpResp.headers.forEach((k, vals) {
+        headers[k] = vals.join(', ');
+      });
+      return http.Response.bytes(
+        respBytes.takeBytes(),
+        httpResp.statusCode,
+        headers: headers,
+        request: request,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   String get wsBaseUrl {
     final trimmed = baseUrl.replaceAll(RegExp(r'/+$'), '');
     return trimmed
@@ -415,6 +496,20 @@ class ApiClient {
     return ChatMessage.fromJson(data);
   }
 
+  Future<ChatMessage> sendVoice(int conversationId, String voiceUrl,
+      {required int durationSec, String? clientMsgId, int? replyToId}) async {
+    final body = <String, dynamic>{
+      'conversationId': conversationId,
+      'kind': 'voice',
+      'imageUrl': voiceUrl,
+      'content': '${durationSec.clamp(1, 60)}',
+      'clientMsgId': clientMsgId ?? newClientMsgId(),
+    };
+    if (replyToId != null && replyToId > 0) body['replyToId'] = replyToId;
+    final data = await _request('POST', '/api/chat/messages', body: body);
+    return ChatMessage.fromJson(data);
+  }
+
   Future<List<StickerItem>> stickers() async {
     final data = await _request('GET', '/api/chat/stickers');
     final list = data['value'] as List<dynamic>? ?? const [];
@@ -538,6 +633,7 @@ class ApiClient {
     String filePath, {
     required bool originalMode,
     required String clientRequestId,
+    void Function(double progress)? onProgress,
   }) async {
     try {
       final file = File(filePath);
@@ -558,7 +654,11 @@ class ApiClient {
           filename: fileName,
           contentType: detected.mediaType,
         ));
-      final data = _decode(await _send(request, 120));
+      final data = _decode(await _sendMultipartWithProgress(
+        request,
+        120,
+        onProgress: onProgress,
+      ));
       final id = data['imageId'] as String? ?? '';
       if (id.isEmpty) throw ApiException('服务端未返回图片资源 ID');
       return id;
@@ -654,7 +754,10 @@ class ApiClient {
     }
   }
 
-  Future<String> uploadImage(String filePath) async {
+  Future<String> uploadImage(
+    String filePath, {
+    void Function(double progress)? onProgress,
+  }) async {
     try {
       final bytes = await File(filePath).readAsBytes();
       if (bytes.isEmpty) throw ApiException('请选择要上传的图片');
@@ -668,7 +771,12 @@ class ApiClient {
           filename: 'chat.${detected.ext}',
           contentType: detected.mediaType,
         ));
-      return _decode(await _send(request, 90))['url'] as String? ?? '';
+      return _decode(await _sendMultipartWithProgress(
+            request,
+            90,
+            onProgress: onProgress,
+          ))['url'] as String? ??
+          '';
     } on ApiException {
       rethrow;
     } on TimeoutException {
@@ -678,7 +786,10 @@ class ApiClient {
     }
   }
 
-  Future<String> uploadVideo(String filePath) async {
+  Future<String> uploadVideo(
+    String filePath, {
+    void Function(double progress)? onProgress,
+  }) async {
     try {
       final bytes = await File(filePath).readAsBytes();
       if (bytes.isEmpty) throw ApiException('请选择要上传的视频');
@@ -698,13 +809,56 @@ class ApiClient {
           filename: 'video.$ext',
           contentType: mediaType,
         ));
-      return _decode(await _send(request, 120))['url'] as String? ?? '';
+      return _decode(await _sendMultipartWithProgress(
+            request,
+            120,
+            onProgress: onProgress,
+          ))['url'] as String? ??
+          '';
     } on ApiException {
       rethrow;
     } on TimeoutException {
       throw ApiException('视频上传超时，请稍后重试');
     } catch (_) {
       throw ApiException('视频上传失败，请检查网络');
+    }
+  }
+
+  Future<String> uploadVoice(
+    String filePath, {
+    void Function(double progress)? onProgress,
+  }) async {
+    try {
+      final bytes = await File(filePath).readAsBytes();
+      if (bytes.isEmpty) throw ApiException('语音内容为空');
+      if (bytes.length > 10 * 1024 * 1024) throw ApiException('语音不能超过 10MB');
+      final isWebm = bytes.length >= 4 &&
+          bytes[0] == 0x1A &&
+          bytes[1] == 0x45 &&
+          bytes[2] == 0xDF &&
+          bytes[3] == 0xA3;
+      final ext = isWebm ? 'webm' : 'm4a';
+      final mediaType = MediaType('audio', isWebm ? 'webm' : 'mp4');
+      final request = http.MultipartRequest('POST', _uri('/api/chat/voice'))
+        ..headers['Authorization'] = store.token
+        ..files.add(http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: 'voice.$ext',
+          contentType: mediaType,
+        ));
+      return _decode(await _sendMultipartWithProgress(
+            request,
+            60,
+            onProgress: onProgress,
+          ))['url'] as String? ??
+          '';
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('语音上传超时，请稍后重试');
+    } catch (_) {
+      throw ApiException('语音上传失败，请检查网络');
     }
   }
 

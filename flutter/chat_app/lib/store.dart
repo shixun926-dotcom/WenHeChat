@@ -11,12 +11,17 @@ class AuthStore {
 
   String get proxy => _prefs.getString('chat.proxy') ?? '';
   bool get alerts => _prefs.getBool('chat.alerts') ?? false;
+  bool get bgKeepalive => _prefs.getBool('chat.bgKeepalive') ?? true;
   String get apnsToken => _prefs.getString('chat.apnsToken') ?? '';
   String get voipToken => _prefs.getString('chat.voipToken') ?? '';
   String get pushEnv => _prefs.getString('chat.pushEnv') ?? 'production';
 
   Future<void> setAlerts(bool enabled) async {
     await _prefs.setBool('chat.alerts', enabled);
+  }
+
+  Future<void> setBgKeepalive(bool enabled) async {
+    await _prefs.setBool('chat.bgKeepalive', enabled);
   }
 
   Future<void> setPushToken({

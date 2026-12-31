@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +22,8 @@ import '../widgets/liquid_glass.dart';
 import '../widgets/message_bubble.dart';
 import 'friend_profile_screen.dart';
 import 'group_settings_screen.dart';
+import 'image_preview_screen.dart';
+import 'image_send_editor_screen.dart';
 import 'profile_edit_screen.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -55,7 +59,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   StreamSubscription<ReadReceiptEvent>? _readSub;
   StreamSubscription<ConversationUpdatedEvent>? _convSub;
   StreamSubscription<String>? _statusSub;
+  StreamSubscription<Map<String, dynamic>>? _voicePlaySub;
   Timer? _highlightTimer;
+  Timer? _voiceTimer;
 
   late Conversation _conv;
   List<ChatMessage> _messages = [];
@@ -64,6 +70,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   int? _highlightedId;
   bool _searching = false;
   bool _showEmoji = false;
+  bool _showPlusTray = false;
+  bool _voiceMode = false;
+  bool _recordingVoice = false;
+  bool _cancelVoiceDrag = false;
+  int _voiceRecordSec = 0;
+  double _voiceAmplitude = 0.0;
+  DateTime? _voiceStartTime;
+  double _voicePointerStartY = 0;
+  String? _playingVoiceId;
   String _dismissedAnnKey = '';
   List<LocalSearchHit> _searchHits = [];
   int _searchIndex = 0;
@@ -94,9 +109,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     }
     _inputFocus.addListener(() {
-      if (_inputFocus.hasFocus && _showEmoji && mounted) {
-        setState(() => _showEmoji = false);
+      if (_inputFocus.hasFocus && (_showEmoji || _showPlusTray) && mounted) {
+        setState(() {
+          _showEmoji = false;
+          _showPlusTray = false;
+        });
       }
+    });
+    _voicePlaySub = widget.socket.voicePlayback.listen((evt) {
+      if (!mounted) return;
+      final id = (evt['id'] ?? '').toString();
+      final playing = evt['playing'] == true;
+      final err = (evt['error'] ?? '').toString().trim();
+      setState(() {
+        if (playing) {
+          _playingVoiceId = id;
+        } else if (_playingVoiceId == id || id.isEmpty) {
+          _playingVoiceId = null;
+        }
+      });
+      if (err.isNotEmpty) showAppSnack(context, err);
     });
     _messageSub = widget.socket.messages
         .where((message) => message.conversationId == _convId)
@@ -136,6 +168,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _highlightTimer?.cancel();
+    _voiceTimer?.cancel();
+    if (_recordingVoice) {
+      unawaited(ChatSocket.device
+          .invokeMethod('stopVoiceRecord', {'cancel': true})
+          .catchError((_) {}));
+    }
+    if (_playingVoiceId != null) {
+      unawaited(ChatSocket.device.invokeMethod('stopVoicePlay').catchError((_) {}));
+    }
+    _voicePlaySub?.cancel();
     _messageSub?.cancel();
     _recallSub?.cancel();
     _readSub?.cancel();
@@ -831,6 +873,182 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  static bool _isEditableTextFile(String name, Uint8List bytes) {
+    if (bytes.length > 256 * 1024) return false;
+    final lower = name.toLowerCase();
+    const exts = [
+      '.txt', '.md', '.json', '.csv', '.xml', '.yml', '.yaml', '.ini', '.log',
+      '.env', '.html', '.css', '.js', '.ts', '.dart', '.java', '.kt', '.py',
+      '.sql', '.sh', '.conf', '.properties',
+    ];
+    if (!exts.any(lower.endsWith)) return false;
+    try {
+      utf8.decode(bytes);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<({String name, Uint8List bytes})?> _confirmAndEditFileSheet(
+    String initialName,
+    Uint8List initialBytes,
+  ) async {
+    final nameCtrl = TextEditingController(text: initialName);
+    final canEditText = _isEditableTextFile(initialName, initialBytes);
+    final contentCtrl = TextEditingController(
+      text: canEditText ? utf8.decode(initialBytes, allowMalformed: true) : '',
+    );
+    var editingBody = false;
+    try {
+      final res = await showModalBottomSheet<({String name, Uint8List bytes})>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheet) => Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+            child: AppSheet(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: AppColors.accentSoft,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.insert_drive_file_outlined,
+                              color: AppColors.accentFill, size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '发送文件',
+                                style: TextStyle(
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                              Text(
+                                '大小 ${_fmtBytes(initialBytes.length)} · 发送前可重命名${canEditText ? "或编辑内容" : ""}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.slate500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: nameCtrl,
+                      maxLength: 180,
+                      decoration: const InputDecoration(
+                        labelText: '文件名（可编辑）',
+                        hintText: '输入发送的文件名',
+                        counterText: '',
+                      ),
+                    ),
+                    if (canEditText) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: () =>
+                                setSheet(() => editingBody = !editingBody),
+                            icon: Icon(
+                              editingBody
+                                  ? Icons.expand_less_rounded
+                                  : Icons.edit_note_rounded,
+                              size: 19,
+                            ),
+                            label: Text(editingBody ? '收起文本编辑' : '编辑文件内容'),
+                          ),
+                        ],
+                      ),
+                      if (editingBody) ...[
+                        const SizedBox(height: 4),
+                        TextField(
+                          controller: contentCtrl,
+                          minLines: 5,
+                          maxLines: 10,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontFamily: 'monospace',
+                            height: 1.45,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: '在此直接编辑文本文件内容…',
+                            alignLabelWithHint: true,
+                          ),
+                        ),
+                      ],
+                    ],
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.of(ctx).pop(null),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF07C160),
+                            ),
+                            onPressed: () {
+                              final clean = nameCtrl.text.trim();
+                              if (clean.isEmpty ||
+                                  clean == '.' ||
+                                  clean == '..' ||
+                                  RegExp(r'[<>:"/\\|?*]').hasMatch(clean)) {
+                                showAppSnack(ctx, '请输入合法的文件名');
+                                return;
+                              }
+                              final outBytes = canEditText && editingBody
+                                  ? Uint8List.fromList(utf8.encode(contentCtrl.text))
+                                  : initialBytes;
+                              if (outBytes.isEmpty) {
+                                showAppSnack(ctx, '文件内容不能为空');
+                                return;
+                              }
+                              Navigator.of(ctx)
+                                  .pop((name: clean, bytes: outBytes));
+                            },
+                            child: const Text('发送文件'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return res;
+    } finally {
+      nameCtrl.dispose();
+      contentCtrl.dispose();
+    }
+  }
+
   Future<void> _file([ChatMessage? message]) async {
     if (_uploading) return;
     setState(() => _uploading = true);
@@ -839,12 +1057,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final file =
             await ChatSocket.device.invokeMapMethod<String, dynamic>('pick');
         if (file == null || !mounted) return;
+        final rawName = (file['name'] ?? 'attachment.bin').toString();
+        final rawBytes = file['bytes'] as Uint8List;
+        setState(() => _uploading = false);
+        final edited = await _confirmAndEditFileSheet(rawName, rawBytes);
+        if (edited == null || !mounted) return;
+        setState(() => _uploading = true);
         final replyId = _replyTarget?.id;
         if (replyId != null) setState(() => _replyTarget = null);
         final sent = await widget.api.sendFile(
           _convId,
-          file['name'],
-          file['bytes'],
+          edited.name,
+          edited.bytes,
           replyToId: replyId,
         );
         _resolveOptimistic(sent);
@@ -880,76 +1104,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   final Map<String, ({String path, bool original, String reqId})> _pendingHdUploads = {};
+  final Map<String, double> _uploadProgress = {};
+  final Map<String, ({String? thumbPath, double? aspectRatio})> _localVideoMeta = {};
 
-  Future<bool?> _confirmSendImageSheet(File file, int fileSize) {
-    var sendOriginal = false;
-    return showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => AppSheet(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  '发送图片',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    height: 180,
-                    color: AppColors.slate100,
-                    alignment: Alignment.center,
-                    child: Image.file(file, fit: BoxFit.contain),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '发送原图（${_fmtBytes(fileSize)}）',
-                    style: const TextStyle(
-                        fontSize: 14.5, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    sendOriginal
-                        ? '保留原始文件字节供对方无损下载，可能包含拍摄时间、设备与 GPS 位置信息'
-                        : '普通模式：服务端生成高清预览与缩略图，自动清理拍摄位置等元数据',
-                    style: const TextStyle(
-                        fontSize: 12, color: AppColors.slate500),
-                  ),
-                  value: sendOriginal,
-                  onChanged: (v) => setSheet(() => sendOriginal = v),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(ctx).pop(null),
-                        child: const Text('取消'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: () => Navigator.of(ctx).pop(sendOriginal),
-                        child: Text(sendOriginal ? '发送原图' : '发送'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  void _setUploadProgress(String clientMsgId, double value) {
+    if (!mounted) return;
+    final clamped = value.clamp(0.04, 1.0);
+    final prev = _uploadProgress[clientMsgId] ?? -1.0;
+    if ((clamped - prev).abs() < 0.015 && clamped < 0.99) return;
+    setState(() => _uploadProgress[clientMsgId] = clamped);
+  }
+
+  void _clearUploadProgress(String clientMsgId) {
+    if (_uploadProgress.remove(clientMsgId) != null && mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _sendImage({ImageSource source = ImageSource.gallery}) async {
@@ -975,8 +1144,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     bool? presetOriginal,
   }) async {
     if (_uploading || !mounted) return;
-    final pickedFile = File(pickedPath);
-    final fileSize = await pickedFile.length();
+    var activePath = pickedPath;
+    var fileSize = await File(activePath).length();
     if (fileSize <= 0) {
       if (mounted) showAppSnack(context, '图片文件为空');
       return;
@@ -986,12 +1155,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final isHdStatic = _isStaticHdImagePath(pickedPath);
+    var isHdStatic = _isStaticHdImagePath(activePath);
     bool originalMode = presetOriginal ?? false;
-    if (isHdStatic && presetOriginal == null) {
-      final choice = await _confirmSendImageSheet(pickedFile, fileSize);
-      if (choice == null || !mounted) return;
-      originalMode = choice;
+    if (presetOriginal == null) {
+      final result = await Navigator.of(context).push<ImageSendResult>(
+        MaterialPageRoute(
+          builder: (_) => ImageSendEditorScreen(
+            filePath: activePath,
+            initialFileSize: fileSize,
+            allowOriginal: isHdStatic,
+          ),
+        ),
+      );
+      if (result == null || !mounted) return;
+      activePath = result.filePath;
+      originalMode = result.sendOriginal;
+      fileSize = await File(activePath).length();
+      isHdStatic = _isStaticHdImagePath(activePath);
     }
 
     final reply = _replyTarget;
@@ -999,6 +1179,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final clientMsgId = ApiClient.newClientMsgId();
     final clientReqId = ApiClient.newClientMsgId();
 
+    _uploadProgress[clientMsgId] = 0.05;
     _appendOptimistic(ChatMessage(
       id: --_tempId,
       conversationId: _convId,
@@ -1007,7 +1188,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       senderAvatar: widget.store.myAvatar,
       kind: 'image',
       content: '',
-      imageUrl: pickedPath,
+      imageUrl: activePath,
       clientMsgId: clientMsgId,
       createdAt: DateTime.now(),
       state: MessageState.sending,
@@ -1018,14 +1199,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       if (isHdStatic) {
         _pendingHdUploads[clientMsgId] =
-            (path: pickedPath, original: originalMode, reqId: clientReqId);
+            (path: activePath, original: originalMode, reqId: clientReqId);
         // 严禁在原图模式下做任何客户端压缩或重编码，直接上传原始文件流
         final imageId = await widget.api.uploadImageAsset(
-          pickedPath,
+          activePath,
           originalMode: originalMode,
           clientRequestId: clientReqId,
+          onProgress: (p) => _setUploadProgress(clientMsgId, 0.05 + p * 0.78),
         );
+        _setUploadProgress(clientMsgId, 0.88);
         await widget.api.waitForImageAssetReady(imageId);
+        _setUploadProgress(clientMsgId, 0.96);
         final sent = await widget.api.sendImageAsset(
           _convId,
           imageId,
@@ -1033,9 +1217,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           replyToId: reply?.id,
         );
         _pendingHdUploads.remove(clientMsgId);
+        _uploadProgress.remove(clientMsgId);
         _resolveOptimistic(sent);
       } else {
-        var uploadPath = pickedPath;
+        var uploadPath = activePath;
         try {
           if (fileSize > 10 * 1024 * 1024 && Platform.isAndroid) {
             final shrunk = await ChatSocket.device.invokeMethod<String>(
@@ -1045,17 +1230,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             if (shrunk != null && shrunk.isNotEmpty) uploadPath = shrunk;
           }
         } catch (_) {}
-        final url = await widget.api.uploadImage(uploadPath);
+        final url = await widget.api.uploadImage(
+          uploadPath,
+          onProgress: (p) => _setUploadProgress(clientMsgId, 0.05 + p * 0.87),
+        );
         if (url.isEmpty) throw ApiException('图片上传失败');
+        _setUploadProgress(clientMsgId, 0.96);
         final sent = await widget.api.sendImage(
           _convId,
           url,
           clientMsgId: clientMsgId,
           replyToId: reply?.id,
         );
+        _uploadProgress.remove(clientMsgId);
         _resolveOptimistic(sent);
       }
     } on ApiException catch (e) {
+      _clearUploadProgress(clientMsgId);
       _failOptimistic(clientMsgId);
       if (mounted) showAppSnack(context, e.message);
     } finally {
@@ -1067,7 +1258,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _showShootSheet() async {
     if (_uploading) return;
     _inputFocus.unfocus();
-    if (_showEmoji) setState(() => _showEmoji = false);
+    if (_showEmoji || _showPlusTray) {
+      setState(() {
+        _showEmoji = false;
+        _showPlusTray = false;
+      });
+    }
     if (Platform.isAndroid) {
       try {
         final captured = await ChatSocket.device
@@ -1136,6 +1332,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_uploading || !mounted) return;
     var durationSec = initialDurationSec;
     var sizeBytes = 0;
+    String? thumbPath;
+    double? aspectRatio;
     try {
       sizeBytes = await File(videoPath).length();
       if (Platform.isAndroid) {
@@ -1145,6 +1343,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           final durMs = (info['durationMs'] as num?)?.toInt() ?? 0;
           final detected = (info['durationSec'] as num?)?.toInt() ?? 0;
           if (detected > 0) durationSec = detected;
+          final tp = (info['thumbPath'] as String?)?.trim();
+          if (tp != null && tp.isNotEmpty) thumbPath = tp;
+          final vw = (info['width'] as num?)?.toDouble() ?? 0;
+          final vh = (info['height'] as num?)?.toDouble() ?? 0;
+          if (vw > 0 && vh > 0) aspectRatio = vw / vh;
           if (durMs > 16200) {
             if (mounted) showAppSnack(context, '视频超过 15 秒，请重新拍摄 15 秒以内的短视频');
             return;
@@ -1160,6 +1363,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final reply = _replyTarget;
     if (reply != null) setState(() => _replyTarget = null);
     final clientMsgId = ApiClient.newClientMsgId();
+    _uploadProgress[clientMsgId] = 0.05;
+    if (thumbPath != null || aspectRatio != null) {
+      _localVideoMeta[clientMsgId] =
+          (thumbPath: thumbPath, aspectRatio: aspectRatio);
+    }
     _appendOptimistic(ChatMessage(
       id: --_tempId,
       conversationId: _convId,
@@ -1177,8 +1385,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ));
     setState(() => _uploading = true);
     try {
-      final url = await widget.api.uploadVideo(videoPath);
+      final url = await widget.api.uploadVideo(
+        videoPath,
+        onProgress: (p) => _setUploadProgress(clientMsgId, 0.05 + p * 0.89),
+      );
       if (url.isEmpty) throw ApiException('视频上传失败');
+      _setUploadProgress(clientMsgId, 0.96);
       final sent = await widget.api.sendVideo(
         _convId,
         url,
@@ -1186,13 +1398,68 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         clientMsgId: clientMsgId,
         replyToId: reply?.id,
       );
+      _uploadProgress.remove(clientMsgId);
       _resolveOptimistic(sent);
     } on ApiException catch (e) {
+      _clearUploadProgress(clientMsgId);
       _failOptimistic(clientMsgId);
       if (mounted) showAppSnack(context, e.message);
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
+  }
+
+  void _openImageGallery(ChatMessage tapped) {
+    final galleryMsgs = _messages.where((m) {
+      if (m.recalled || m.state != MessageState.sent) return false;
+      if (m.kind != 'image' && m.kind != 'sticker') return false;
+      if (m.imageAsset != null) return true;
+      return (m.imageUrl ?? '').trim().startsWith('http');
+    }).toList();
+    if (galleryMsgs.isEmpty) return;
+
+    final items = galleryMsgs.map((m) {
+      final tag = 'chat-image-${m.clientMsgId.isNotEmpty ? m.clientMsgId : m.id}';
+      final asset = m.imageAsset;
+      if (asset != null) {
+        return ImagePreviewItem(
+          url: widget.api.resolveUrl(asset.previewUrl ?? '/api/images/${asset.imageId}/preview'),
+          heroTag: tag,
+          imageAsset: asset,
+          thumbnailUrl: widget.api.resolveUrl(asset.thumbnailUrl ?? '/api/images/${asset.imageId}/thumbnail'),
+        );
+      }
+      return ImagePreviewItem(
+        url: (m.imageUrl ?? '').trim(),
+        heroTag: tag,
+      );
+    }).toList();
+
+    var idx = galleryMsgs.indexWhere((m) =>
+        (tapped.id > 0 && m.id == tapped.id) ||
+        (tapped.clientMsgId.isNotEmpty && m.clientMsgId == tapped.clientMsgId));
+    if (idx < 0) idx = 0;
+
+    final initial = items[idx];
+    Navigator.of(context).push(
+      PageRouteBuilder(
+        pageBuilder: (_, __, ___) => ImagePreviewScreen(
+          url: initial.url,
+          heroTag: initial.heroTag,
+          imageAsset: initial.imageAsset,
+          thumbnailUrl: initial.thumbnailUrl,
+          items: items,
+          initialIndex: idx,
+          authHeaders: widget.api.authHeaders,
+          api: widget.api,
+          serverBaseUrl: widget.api.baseUrl,
+        ),
+        transitionsBuilder: (_, animation, __, child) =>
+            FadeTransition(opacity: animation, child: child),
+        transitionDuration: const Duration(milliseconds: 180),
+        reverseTransitionDuration: const Duration(milliseconds: 140),
+      ),
+    );
   }
 
   Future<void> _playVideo(ChatMessage msg) async {
@@ -1212,12 +1479,154 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  String _voiceKeyOf(ChatMessage msg) =>
+      msg.id > 0 ? 'm_${msg.id}' : 'c_${msg.clientMsgId}';
+
+  Future<void> _playVoice(ChatMessage msg) async {
+    final url = (msg.imageUrl ?? '').trim();
+    if (url.isEmpty) return;
+    if (!Platform.isAndroid) {
+      showAppSnack(context, '当前平台暂不支持内嵌语音播放');
+      return;
+    }
+    final key = _voiceKeyOf(msg);
+    try {
+      await ChatSocket.device.invokeMethod('playVoice', {
+        'url': url,
+        'id': key,
+      });
+    } on PlatformException catch (e) {
+      if (mounted) showAppSnack(context, e.message ?? '无法播放语音');
+    }
+  }
+
+  Future<void> _startVoiceRecording(double startY) async {
+    if (_uploading || _recordingVoice) return;
+    if (!Platform.isAndroid) {
+      showAppSnack(context, '当前平台暂不支持按住录音');
+      return;
+    }
+    hapticLight();
+    _voicePointerStartY = startY;
+    try {
+      final res = await ChatSocket.device
+          .invokeMapMethod<String, dynamic>('startVoiceRecord');
+      if (!mounted || res == null) return;
+      if (res['needsPermission'] == true) {
+        showAppSnack(context, '请允许麦克风权限后再次按住说话');
+        return;
+      }
+      if (res['started'] != true) return;
+      setState(() {
+        _recordingVoice = true;
+        _cancelVoiceDrag = false;
+        _voiceRecordSec = 0;
+        _voiceAmplitude = 0.15;
+        _voiceStartTime = DateTime.now();
+      });
+      _voiceTimer?.cancel();
+      _voiceTimer = Timer.periodic(const Duration(milliseconds: 140), (_) async {
+        if (!mounted || !_recordingVoice) return;
+        final elapsed = _voiceStartTime == null
+            ? 0
+            : DateTime.now().difference(_voiceStartTime!).inSeconds;
+        double amp = _voiceAmplitude;
+        try {
+          final v = await ChatSocket.device.invokeMethod<double>('voiceAmplitude');
+          if (v != null) amp = v;
+        } catch (_) {}
+        if (!mounted || !_recordingVoice) return;
+        setState(() {
+          _voiceRecordSec = elapsed.clamp(0, 60);
+          _voiceAmplitude = amp;
+        });
+        if (elapsed >= 60) {
+          unawaited(_finishVoiceRecording(cancel: false));
+        }
+      });
+    } on PlatformException catch (e) {
+      if (mounted) showAppSnack(context, e.message ?? '无法启动录音');
+    }
+  }
+
+  Future<void> _finishVoiceRecording({required bool cancel}) async {
+    if (!_recordingVoice) return;
+    _voiceTimer?.cancel();
+    _voiceTimer = null;
+    final shouldCancel = cancel || _cancelVoiceDrag;
+    setState(() {
+      _recordingVoice = false;
+      _cancelVoiceDrag = false;
+      _voiceRecordSec = 0;
+      _voiceAmplitude = 0.0;
+    });
+    try {
+      final res = await ChatSocket.device
+          .invokeMapMethod<String, dynamic>('stopVoiceRecord', {'cancel': shouldCancel});
+      if (!mounted || res == null) return;
+      if (res['cancelled'] == true) {
+        if (res['tooShort'] == true) showAppSnack(context, '说话时间太短');
+        return;
+      }
+      final path = (res['path'] as String? ?? '').trim();
+      final durationSec = (res['durationSec'] as num?)?.toInt() ?? 1;
+      if (path.isNotEmpty) {
+        await _sendVoiceFile(path, durationSec.clamp(1, 60));
+      }
+    } on PlatformException catch (e) {
+      if (mounted) showAppSnack(context, e.message ?? '录音失败');
+    }
+  }
+
+  Future<void> _sendVoiceFile(String voicePath, int durationSec) async {
+    if (_uploading || !mounted) return;
+    final reply = _replyTarget;
+    if (reply != null) setState(() => _replyTarget = null);
+    final clientMsgId = ApiClient.newClientMsgId();
+    _appendOptimistic(ChatMessage(
+      id: --_tempId,
+      conversationId: _convId,
+      senderPid: _myPid,
+      senderName: widget.store.myName,
+      senderAvatar: widget.store.myAvatar,
+      kind: 'voice',
+      content: '$durationSec',
+      imageUrl: voicePath,
+      clientMsgId: clientMsgId,
+      createdAt: DateTime.now(),
+      state: MessageState.sending,
+      replyToId: reply?.id,
+      replyTo: reply?.toReplyPreview(),
+    ));
+    setState(() => _uploading = true);
+    try {
+      final url = await widget.api.uploadVoice(voicePath);
+      if (url.isEmpty) throw ApiException('语音上传失败');
+      final sent = await widget.api.sendVoice(
+        _convId,
+        url,
+        durationSec: durationSec,
+        clientMsgId: clientMsgId,
+        replyToId: reply?.id,
+      );
+      _resolveOptimistic(sent);
+    } on ApiException catch (e) {
+      _failOptimistic(clientMsgId);
+      if (mounted) showAppSnack(context, e.message);
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
   Future<void> _retry(ChatMessage message) async {
     if (message.state != MessageState.failed) return;
     final index = _indexOf(message);
     if (index < 0) return;
     setState(() {
       _messages[index] = message.copyWith(state: MessageState.sending);
+      if (message.kind == 'image' || message.kind == 'video') {
+        _uploadProgress[message.clientMsgId] = 0.05;
+      }
     });
     try {
       if (message.kind == 'image') {
@@ -1227,8 +1636,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             pendingHd.path,
             originalMode: pendingHd.original,
             clientRequestId: pendingHd.reqId,
+            onProgress: (p) =>
+                _setUploadProgress(message.clientMsgId, 0.05 + p * 0.78),
           );
+          _setUploadProgress(message.clientMsgId, 0.88);
           await widget.api.waitForImageAssetReady(imageId);
+          _setUploadProgress(message.clientMsgId, 0.96);
           final sent = await widget.api.sendImageAsset(
             _convId,
             imageId,
@@ -1236,27 +1649,54 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             replyToId: message.replyToId,
           );
           _pendingHdUploads.remove(message.clientMsgId);
+          _uploadProgress.remove(message.clientMsgId);
           _resolveOptimistic(sent);
         } else {
           final local = (message.imageUrl ?? '').trim();
           final url = local.startsWith('http')
               ? local
-              : await widget.api.uploadImage(local);
+              : await widget.api.uploadImage(
+                  local,
+                  onProgress: (p) =>
+                      _setUploadProgress(message.clientMsgId, 0.05 + p * 0.87),
+                );
+          _setUploadProgress(message.clientMsgId, 0.96);
           final sent = await widget.api.sendImage(
             _convId,
             url,
             clientMsgId: message.clientMsgId,
             replyToId: message.replyToId,
           );
+          _uploadProgress.remove(message.clientMsgId);
           _resolveOptimistic(sent);
         }
       } else if (message.kind == 'video') {
         final local = (message.imageUrl ?? '').trim();
         final url = local.startsWith('http')
             ? local
-            : await widget.api.uploadVideo(local);
+            : await widget.api.uploadVideo(
+                local,
+                onProgress: (p) =>
+                    _setUploadProgress(message.clientMsgId, 0.05 + p * 0.89),
+              );
+        _setUploadProgress(message.clientMsgId, 0.96);
         final dur = int.tryParse(message.content.trim());
         final sent = await widget.api.sendVideo(
+          _convId,
+          url,
+          durationSec: dur,
+          clientMsgId: message.clientMsgId,
+          replyToId: message.replyToId,
+        );
+        _uploadProgress.remove(message.clientMsgId);
+        _resolveOptimistic(sent);
+      } else if (message.kind == 'voice') {
+        final local = (message.imageUrl ?? '').trim();
+        final url = local.startsWith('http')
+            ? local
+            : await widget.api.uploadVoice(local);
+        final dur = (int.tryParse(message.content.trim()) ?? 1).clamp(1, 60);
+        final sent = await widget.api.sendVoice(
           _convId,
           url,
           durationSec: dur,
@@ -1274,6 +1714,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _resolveOptimistic(sent);
       }
     } on ApiException catch (e) {
+      _clearUploadProgress(message.clientMsgId);
       _failOptimistic(message.clientMsgId);
       if (mounted) showAppSnack(context, e.message);
     }
@@ -1398,6 +1839,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               imageUrl: conversation.avatarUrl,
                               size: 36,
                               isGroup: conversation.type == 'group',
+                              groupMembers: conversation.members,
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -1612,6 +2054,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       bottom: 12,
                       child: _buildJumpToBottom(),
                     ),
+                  if (_recordingVoice)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Center(child: _buildVoiceRecordingHud()),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1627,6 +2075,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 unawaited(_sendSticker(s));
               },
             ),
+          if (_showPlusTray) _buildPlusTray(),
         ],
       ),
     );
@@ -1811,8 +2260,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             api: widget.api,
             serverBaseUrl: widget.api.baseUrl,
             authHeaders: widget.api.authHeaders,
+            uploadProgress: _uploadProgress[r.message.clientMsgId],
+            localVideoThumbPath: _localVideoMeta[r.message.clientMsgId]?.thumbPath,
+            localVideoAspectRatio:
+                _localVideoMeta[r.message.clientMsgId]?.aspectRatio,
             onDownload: () => _file(r.message),
+            onImageTap: () => _openImageGallery(r.message),
             onVideoTap: () => _playVideo(r.message),
+            onVoiceTap: () => _playVoice(r.message),
+            voicePlaying: _playingVoiceId != null &&
+                _playingVoiceId == _voiceKeyOf(r.message),
             onActionMenu: r.message.state == MessageState.sent &&
                     !r.message.recalled &&
                     r.message.kind != 'system'
@@ -1945,252 +2402,498 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildVoiceRecordingHud() {
+    final bars = List.generate(5, (i) {
+      final base = 10.0 + (i % 2 == 0 ? 4.0 : 0.0);
+      final h = _cancelVoiceDrag
+          ? 12.0
+          : (base + _voiceAmplitude * (26.0 - (i - 2).abs() * 4.5))
+              .clamp(8.0, 38.0);
+      return AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        width: 4.5,
+        height: h,
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(3),
+        ),
+      );
+    });
+    final mm = (_voiceRecordSec ~/ 60).toString();
+    final ss = (_voiceRecordSec % 60).toString().padLeft(2, '0');
+    return Container(
+      width: 172,
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+      decoration: BoxDecoration(
+        color: _cancelVoiceDrag
+            ? const Color(0xE8D9383A)
+            : const Color(0xDE1E1E22),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x45000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            _cancelVoiceDrag ? Icons.undo_rounded : Icons.mic_rounded,
+            size: 38,
+            color: Colors.white,
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 40,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: bars,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '$mm:$ss',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _cancelVoiceDrag ? '松开手指，取消发送' : '手指上滑，取消发送',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.9),
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWxCircleIconBtn({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback? onTap,
+    bool active = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        enabled: onTap != null,
+        child: SpringTap(
+          onTap: onTap,
+          pressedScale: 0.90,
+          haptic: true,
+          child: Container(
+            width: 34,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: active ? AppColors.accentSoft : Colors.transparent,
+              border: Border.all(
+                color: active ? AppColors.accentFill : const Color(0xFF2B2F36),
+                width: 1.5,
+              ),
+            ),
+            child: Icon(
+              icon,
+              size: 20,
+              color: active ? AppColors.accentText : const Color(0xFF1F2329),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildInputBar() {
     return Container(
       key: const ValueKey('chat-input-bar'),
       decoration: const BoxDecoration(
-        color: Color(0xFFF6F7FA),
+        color: Color(0xFFF7F7F7),
         border: Border(
           top: BorderSide(color: AppColors.separator, width: 0.5),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x0A0F1423),
-            blurRadius: 10,
-            offset: Offset(0, -2),
-          ),
-        ],
       ),
       child: SafeArea(
         top: false,
+        bottom: !_showEmoji && !_showPlusTray,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (_replyTarget != null) _buildReplyComposerBar(_replyTarget!),
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
               child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Tooltip(
-                message: '发送文件（最大 20 MB）',
-                child: Semantics(
-                  button: true,
-                  label: '发送文件（最大 20 MB）',
-                  enabled: !_uploading,
-                  child: SpringTap(
-                    onTap: _uploading ? null : () => _file(),
-                    pressedScale: 0.90,
-                    haptic: true,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: const BoxDecoration(
-                        color: AppColors.fill2,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.attach_file_rounded,
-                          size: 18, color: AppColors.ink2),
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  // 左侧：微信风格「语音 / 键盘」切换按钮
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: _buildWxCircleIconBtn(
+                      tooltip: _voiceMode ? '切换文字输入' : '切换语音输入',
+                      icon: _voiceMode
+                          ? Icons.keyboard_alt_outlined
+                          : Icons.rss_feed_rounded,
+                      active: _voiceMode,
+                      onTap: () {
+                        if (_voiceMode) {
+                          setState(() => _voiceMode = false);
+                          _inputFocus.requestFocus();
+                        } else {
+                          _inputFocus.unfocus();
+                          setState(() {
+                            _voiceMode = true;
+                            _showEmoji = false;
+                            _showPlusTray = false;
+                          });
+                        }
+                      },
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: '发送图片',
-                child: Semantics(
-                  button: true,
-                  label: '发送图片',
-                  enabled: !_uploading,
-                  child: SpringTap(
-                    onTap: _uploading ? null : () => _sendImage(),
-                    pressedScale: 0.90,
-                    haptic: true,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: const BoxDecoration(
-                        color: AppColors.fill2,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: _uploading
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.image_outlined,
-                              size: 19, color: AppColors.ink2),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: '拍摄照片或 15 秒视频',
-                child: Semantics(
-                  button: true,
-                  label: '拍摄照片或 15 秒视频',
-                  enabled: !_uploading,
-                  child: SpringTap(
-                    onTap: _uploading ? null : _showShootSheet,
-                    pressedScale: 0.90,
-                    haptic: true,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: const BoxDecoration(
-                        color: AppColors.fill2,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: const Icon(Icons.photo_camera_outlined,
-                          size: 19, color: AppColors.ink2),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message: '表情与自定义表情包',
-                child: Semantics(
-                  button: true,
-                  label: '表情与自定义表情包',
-                  child: SpringTap(
-                    onTap: () {
-                      if (_showEmoji) {
-                        setState(() => _showEmoji = false);
-                        _inputFocus.requestFocus();
-                      } else {
-                        _inputFocus.unfocus();
-                        setState(() => _showEmoji = true);
-                      }
-                    },
-                    pressedScale: 0.90,
-                    haptic: true,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: _showEmoji ? AppColors.accentSoft : AppColors.fill2,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _showEmoji
-                            ? Icons.keyboard_alt_outlined
-                            : Icons.sentiment_satisfied_alt_rounded,
-                        size: 19,
-                        color: _showEmoji ? AppColors.accentText : AppColors.ink2,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: AppColors.line2, width: 0.6),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _input,
-                          focusNode: _inputFocus,
-                          minLines: 1,
-                          maxLines:
-                              MediaQuery.sizeOf(context).height < 500 ? 2 : 5,
-                          textInputAction: TextInputAction.send,
-                          style: const TextStyle(fontSize: 15.5, height: 1.4),
-                          decoration: const InputDecoration(
-                            hintText: '输入消息',
-                            isDense: true,
-                            filled: false,
-                            contentPadding:
-                                EdgeInsets.fromLTRB(14, 11, 4, 11),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
+                  const SizedBox(width: 8),
+
+                  // 中央：文字输入框 或 「按住 说话」语音按压条
+                  Expanded(
+                    child: _voiceMode
+                        ? Listener(
+                            key: const ValueKey('wx-voice-hold-btn'),
+                            onPointerDown: (e) {
+                              unawaited(_startVoiceRecording(e.position.dy));
+                            },
+                            onPointerMove: (e) {
+                              if (!_recordingVoice) return;
+                              final shouldCancel =
+                                  (_voicePointerStartY - e.position.dy) > 64;
+                              if (shouldCancel != _cancelVoiceDrag) {
+                                setState(() => _cancelVoiceDrag = shouldCancel);
+                              }
+                            },
+                            onPointerUp: (_) {
+                              unawaited(_finishVoiceRecording(cancel: false));
+                            },
+                            onPointerCancel: (_) {
+                              unawaited(_finishVoiceRecording(cancel: true));
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              height: 40,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _recordingVoice
+                                    ? const Color(0xFFDCDFE5)
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: AppColors.line2,
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                _recordingVoice
+                                    ? (_cancelVoiceDrag ? '松开 取消' : '松开 结束')
+                                    : '按住 说话',
+                                style: const TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF1F2329),
+                                ),
+                              ),
+                            ),
+                          )
+                        : Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: AppColors.line2,
+                                width: 0.6,
+                              ),
+                            ),
+                            child: TextField(
+                              controller: _input,
+                              focusNode: _inputFocus,
+                              minLines: 1,
+                              maxLines: MediaQuery.sizeOf(context).height < 500
+                                  ? 2
+                                  : 5,
+                              textInputAction: TextInputAction.send,
+                              style:
+                                  const TextStyle(fontSize: 15.5, height: 1.4),
+                              decoration: const InputDecoration(
+                                hintText: '输入消息',
+                                isDense: true,
+                                filled: false,
+                                contentPadding:
+                                    EdgeInsets.fromLTRB(12, 10, 12, 10),
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                              ),
+                              onSubmitted: (_) => _sendText(),
+                            ),
                           ),
-                          onSubmitted: (_) => _sendText(),
-                        ),
-                      ),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _input,
-                        builder: (context, value, _) {
-                          final canSend = value.text.trim().isNotEmpty;
-                          return Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: Tooltip(
-                              message: '发送',
-                              child: Semantics(
-                                button: true,
-                                label: '发送',
-                                enabled: canSend,
-                                child: SpringTap(
-                                  onTap: canSend ? _sendText : null,
-                                  pressedScale: 0.86,
-                                  haptic: true,
-                                  child: AnimatedScale(
-                                    scale: canSend ? 1.0 : 0.90,
-                                    duration: const Duration(milliseconds: 220),
-                                    curve: Curves.easeOutBack,
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 180),
-                                      width: 34,
-                                      height: 34,
-                                      decoration: BoxDecoration(
-                                        gradient: canSend
-                                            ? const LinearGradient(
-                                                begin: Alignment.topCenter,
-                                                end: Alignment.bottomCenter,
-                                                colors: [
-                                                  AppColors.accent,
-                                                  AppColors.accentFill,
-                                                ],
-                                              )
-                                            : null,
-                                        color: canSend ? null : AppColors.fill,
-                                        shape: BoxShape.circle,
-                                        boxShadow: canSend
-                                            ? const [
-                                                BoxShadow(
-                                                  color: Color(0x400071EC),
-                                                  blurRadius: 10,
-                                                  offset: Offset(0, 3),
-                                                ),
-                                              ]
-                                            : null,
-                                      ),
-                                      child: Icon(
-                                        Icons.arrow_upward_rounded,
-                                        size: 20,
-                                        color: canSend
-                                            ? Colors.white
-                                            : AppColors.slate400,
-                                      ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // 右侧 1：微信风格表情按钮
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: _buildWxCircleIconBtn(
+                      tooltip: '表情与自定义表情包',
+                      icon: _showEmoji
+                          ? Icons.keyboard_alt_outlined
+                          : Icons.sentiment_satisfied_alt_rounded,
+                      active: _showEmoji,
+                      onTap: () {
+                        if (_showEmoji) {
+                          setState(() => _showEmoji = false);
+                          _inputFocus.requestFocus();
+                        } else {
+                          _inputFocus.unfocus();
+                          setState(() {
+                            _voiceMode = false;
+                            _showPlusTray = false;
+                            _showEmoji = true;
+                          });
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // 右侧 2：无文本时显示「+」展开功能面板；有文本时切换为微信风格绿色「发送」按钮
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _input,
+                    builder: (context, value, _) {
+                      final canSend =
+                          !_voiceMode && value.text.trim().isNotEmpty;
+                      if (canSend) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Tooltip(
+                            message: '发送',
+                            child: Semantics(
+                              button: true,
+                              label: '发送',
+                              enabled: true,
+                              child: SpringTap(
+                                onTap: _sendText,
+                                pressedScale: 0.92,
+                                haptic: true,
+                                child: Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF07C160),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Text(
+                                    '发送',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ],
+                          ),
+                        );
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: _buildWxCircleIconBtn(
+                          tooltip: '更多功能',
+                          icon: _showPlusTray
+                              ? Icons.close_rounded
+                              : Icons.add_rounded,
+                          active: _showPlusTray,
+                          onTap: _uploading
+                              ? null
+                              : () {
+                                  if (_showPlusTray) {
+                                    setState(() => _showPlusTray = false);
+                                  } else {
+                                    _inputFocus.unfocus();
+                                    setState(() {
+                                      _voiceMode = false;
+                                      _showEmoji = false;
+                                      _showPlusTray = true;
+                                    });
+                                  }
+                                },
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 微信风格底部「+」扩展功能面板（相册 / 拍摄 / 文件 / 语音通话 / 视频通话）。
+  Widget _buildPlusTray() {
+    final online = _status == 'connected';
+    final items = <({
+      IconData icon,
+      String label,
+      String tooltip,
+      VoidCallback? onTap,
+    })>[
+      (
+        icon: Icons.photo_library_outlined,
+        label: '相册',
+        tooltip: '发送图片',
+        onTap: _uploading
+            ? null
+            : () {
+                setState(() => _showPlusTray = false);
+                unawaited(_sendImage(source: ImageSource.gallery));
+              },
+      ),
+      (
+        icon: Icons.photo_camera_outlined,
+        label: '拍摄',
+        tooltip: '拍摄照片或 15 秒视频',
+        onTap: _uploading
+            ? null
+            : () {
+                setState(() => _showPlusTray = false);
+                unawaited(_showShootSheet());
+              },
+      ),
+      (
+        icon: Icons.folder_outlined,
+        label: '文件',
+        tooltip: '发送文件（最大 20 MB）',
+        onTap: _uploading
+            ? null
+            : () {
+                setState(() => _showPlusTray = false);
+                unawaited(_file());
+              },
+      ),
+      if (_conv.type == 'single') ...[
+        (
+          icon: Icons.call_outlined,
+          label: '语音通话',
+          tooltip: '发起语音通话',
+          onTap: online
+              ? () {
+                  setState(() => _showPlusTray = false);
+                  unawaited(_call(false));
+                }
+              : null,
+        ),
+        (
+          icon: Icons.videocam_outlined,
+          label: '视频通话',
+          tooltip: '发起视频通话',
+          onTap: online
+              ? () {
+                  setState(() => _showPlusTray = false);
+                  unawaited(_call(true));
+                }
+              : null,
+        ),
+      ],
+    ];
+
+    return Container(
+      key: const ValueKey('wx-plus-tray'),
+      color: const Color(0xFFF7F7F7),
+      child: SafeArea(
+        top: false,
+        child: Container(
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: AppColors.separator, width: 0.5)),
+          ),
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: items.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 4,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              mainAxisExtent: 86,
+            ),
+            itemBuilder: (context, idx) {
+              final item = items[idx];
+              return Tooltip(
+                message: item.tooltip,
+                child: Semantics(
+                  button: true,
+                  label: item.tooltip,
+                  enabled: item.onTap != null,
+                  child: SpringTap(
+                    onTap: item.onTap,
+                    pressedScale: 0.92,
+                    haptic: true,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x0A000000),
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            item.icon,
+                            size: 26,
+                            color: item.onTap == null
+                                ? AppColors.slate400
+                                : const Color(0xFF1F2329),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF5C6068),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              );
+            },
           ),
-        ),
-          ],
         ),
       ),
     );

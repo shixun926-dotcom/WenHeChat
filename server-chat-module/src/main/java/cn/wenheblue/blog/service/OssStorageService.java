@@ -61,10 +61,55 @@ public class OssStorageService {
     private static final long CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
     /** 聊天短视频大小上限 25MB（15 秒高清 MP4/WebM）。 */
     private static final long CHAT_VIDEO_MAX_BYTES = 25 * 1024 * 1024;
+    /** 聊天语音大小上限 10MB（60 秒 M4A/WebM/OGG/MP3/WAV/AMR）。 */
+    private static final long CHAT_VOICE_MAX_BYTES = 10 * 1024 * 1024;
 
     /** 上传聊天图片：独立目录 + 10MB 上限。 */
     public String uploadChatImage(MultipartFile file) {
         return upload(file, CHAT_DIRECTORY, CHAT_IMAGE_MAX_BYTES, "聊天图片不能超过 10MB");
+    }
+
+    /** 上传聊天语音（M4A/WebM/OGG/MP3/WAV/AMR）：独立目录 + 10MB 上限。 */
+    public String uploadChatVoice(MultipartFile file) {
+        BlogProperties.Oss cfg = properties.getOss();
+        if (file == null || file.isEmpty()) {
+            throw new BizException("请录制或选择语音");
+        }
+        if (file.getSize() > CHAT_VOICE_MAX_BYTES) {
+            throw new BizException("语音文件不能超过 10MB");
+        }
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException e) {
+            log.error("Failed to read uploaded voice bytes", e);
+            throw new BizException("语音读取失败，请重试");
+        }
+        if (bytes.length == 0) {
+            throw new BizException("语音内容为空");
+        }
+        if (bytes.length > CHAT_VOICE_MAX_BYTES) {
+            throw new BizException("语音文件不能超过 10MB");
+        }
+        ImageFormat format = detectAudioFormat(bytes);
+        if (format == null) {
+            throw new BizException("仅支持 M4A / WebM / OGG / MP3 / WAV / AMR 格式语音");
+        }
+        String key = buildKey(CHAT_DIRECTORY, format.extension());
+        try (InputStream in = new ByteArrayInputStream(bytes)) {
+            ObjectMetadata meta = new ObjectMetadata();
+            meta.setContentType(format.contentType());
+            meta.setCacheControl("public, max-age=31536000, immutable");
+            meta.setObjectAcl(CannedAccessControlList.PublicRead);
+            meta.setContentLength(bytes.length);
+            ossUpload().putObject(cfg.getBucket(), key, in, meta);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("OSS voice upload failed: bucket={}, key={}, size={}", cfg.getBucket(), key, bytes.length, e);
+            throw new BizException("语音上传失败，请稍后重试");
+        }
+        return publicUrl(cfg, key);
     }
 
     /** 上传聊天短视频（MP4/WebM）：独立目录 + 25MB 上限。 */
@@ -149,6 +194,40 @@ public class OssStorageService {
     /** 校验聊天媒体地址（图片/表情/视频）是否来自本站 bucket 或同源 /oss-img/chat/ 反代。 */
     public boolean isManagedChatMediaUrl(String url) {
         return isManagedChatImageUrl(url);
+    }
+
+    /** 通过文件头魔数识别真实音频格式（M4A/MP4、WebM/Opus、OGG、WAV、MP3、AMR）。 */
+    static ImageFormat detectAudioFormat(byte[] bytes) {
+        if (bytes == null || bytes.length < 4) return null;
+        // ISO Base Media (M4A / MP4 / 3GP): bytes[4..7] == "ftyp"
+        if (bytes.length >= 12 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
+            return new ImageFormat("audio/mp4", "m4a");
+        }
+        // WebM / Matroska EBML header: 1A 45 DF A3
+        if ((bytes[0] & 0xFF) == 0x1A && (bytes[1] & 0xFF) == 0x45
+                && (bytes[2] & 0xFF) == 0xDF && (bytes[3] & 0xFF) == 0xA3) {
+            return new ImageFormat("audio/webm", "webm");
+        }
+        // Ogg / Opus: OggS
+        if (bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S') {
+            return new ImageFormat("audio/ogg", "ogg");
+        }
+        // WAV: RIFF....WAVE
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E') {
+            return new ImageFormat("audio/wav", "wav");
+        }
+        // MP3: ID3 or MPEG frame sync FF Fx
+        if ((bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3')
+                || ((bytes[0] & 0xFF) == 0xFF && ((bytes[1] & 0xE0) == 0xE0))) {
+            return new ImageFormat("audio/mpeg", "mp3");
+        }
+        // AMR: #!AMR
+        if (bytes.length >= 6 && bytes[0] == '#' && bytes[1] == '!' && bytes[2] == 'A'
+                && bytes[3] == 'M' && bytes[4] == 'R') {
+            return new ImageFormat("audio/amr", "amr");
+        }
+        return null;
     }
 
     /** 通过文件头魔数识别真实视频格式（MP4/MOV ftyp、WebM EBML）。 */

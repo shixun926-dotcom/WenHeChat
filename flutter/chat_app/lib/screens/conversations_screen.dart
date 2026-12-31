@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../chat_socket.dart';
@@ -11,6 +12,7 @@ import '../models.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../utils/format.dart';
+import '../utils/qr_payload.dart';
 import '../utils/ui.dart';
 import '../widgets/app_avatar.dart';
 import '../widgets/contacts_sheet.dart';
@@ -18,6 +20,7 @@ import '../widgets/empty_state.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/sheet_parts.dart';
 import '../widgets/update_dialog.dart';
+import 'admin_screen.dart';
 import 'chat_screen.dart';
 import 'friend_profile_screen.dart';
 import 'login_screen.dart';
@@ -138,9 +141,13 @@ class _ConversationsScreenState extends State<ConversationsScreen>
       if (!visible || msg.conversationId != _openId) {
         final preview = msg.kind == 'image'
             ? '[图片]'
-            : (msg.kind == 'sticker'
-                ? '[动画表情]'
-                : (msg.kind == 'file' ? '[文件]' : '发来一条新消息'));
+            : (msg.kind == 'video'
+                ? '[视频]'
+                : (msg.kind == 'voice'
+                    ? '[语音]'
+                    : (msg.kind == 'sticker'
+                        ? '[动画表情]'
+                        : (msg.kind == 'file' ? '[文件]' : '发来新消息'))));
         ChatSocket.device.invokeMethod('notify', {
           'title': msg.senderName.isEmpty ? 'WenHeChat' : msg.senderName,
           'body': preview,
@@ -272,6 +279,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
         'myPid': clear ? '' : widget.store.myPid,
         'proxy': widget.store.proxy,
         'alerts': !clear && widget.store.alerts,
+        'bgKeepalive': !clear && widget.store.bgKeepalive,
       });
     } catch (_) {}
   }
@@ -340,6 +348,17 @@ class _ConversationsScreenState extends State<ConversationsScreen>
         context,
         items.expand((c) => [c.avatarUrl, ...c.members.map((m) => m.avatarUrl)]),
       );
+      if (Platform.isAndroid) {
+        unawaited(ChatSocket.device.invokeMethod('syncConversationsMeta', {
+          'mutedIds': [for (final c in items) if (c.muted) c.id],
+          'groupIds': [for (final c in items) if (c.type == 'group') c.id],
+          'titles': {
+            for (final c in items)
+              if (c.displayName.isNotEmpty) c.id.toString(): c.displayName,
+          },
+          'unreadByConv': {for (final c in items) c.id.toString(): c.unread},
+        }).catchError((_) {}));
+      }
       unawaited(_warmLocalCache());
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -516,52 +535,326 @@ class _ConversationsScreenState extends State<ConversationsScreen>
     if (mounted) _load();
   }
 
-  Future<void> _showNewChatSheet() async {
-    FocusScope.of(context).unfocus();
-    final action = await showModalBottomSheet<String>(
+  final GlobalKey _addMenuKey = GlobalKey();
+
+  Future<void> _openAdminPanel() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => AdminScreen(api: api)),
+    );
+    if (mounted) {
+      unawaited(_loadContacts());
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _openQrScanner() async {
+    if (!Platform.isAndroid) {
+      showAppSnack(context, '当前平台暂不支持相机扫一扫');
+      return;
+    }
+    try {
+      final res = await ChatSocket.device
+          .invokeMapMethod<String, dynamic>('scanQrCode');
+      if (!mounted || res == null) return;
+      final text = (res['text'] as String? ?? '').trim();
+      if (text.isEmpty) return;
+      await _handleQrScanned(text);
+    } on PlatformException catch (e) {
+      if (mounted) showAppSnack(context, e.message ?? '无法启动扫一扫');
+    } catch (_) {
+      if (mounted) showAppSnack(context, '扫一扫暂不可用');
+    }
+  }
+
+  Future<void> _handleQrScanned(String rawText) async {
+    final parsed = QrScanPayload.parse(rawText);
+    if (parsed.kind == QrActionKind.group && parsed.groupId != null) {
+      final match = _items.where((c) => c.id == parsed.groupId).firstOrNull;
+      if (match != null) {
+        await _open(match);
+        return;
+      }
+      await showModalBottomSheet<void>(
+        context: context,
+        builder: (ctx) => AppSheet(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  '识别到企业群二维码',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '群号：GRP-${parsed.groupId!.toString().padLeft(6, '0')}\n你当前暂未加入该群，请联系群主邀请入群。',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 13.5, height: 1.5, color: AppColors.slate600),
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('知道了'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (parsed.kind == QrActionKind.user && parsed.userKey != null) {
+      if (!_contactsLoaded) await _loadContacts();
+      final key = parsed.userKey!.toLowerCase();
+      final matched = _contacts.where((c) {
+        final cid = UserProfile(pid: c.pid, name: c.name)
+            .displayChatId
+            .toLowerCase();
+        return c.pid.toLowerCase() == key || cid == key;
+      }).firstOrNull;
+      if (matched != null && mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => FriendProfileScreen(
+              api: api,
+              socket: socket,
+              pid: matched.pid,
+              initialName: matched.name,
+              initialAvatarUrl: matched.avatarUrl,
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    if (parsed.kind == QrActionKind.login) {
+      await showModalBottomSheet<void>(
+        context: context,
+        builder: (ctx) => AppSheet(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.desktop_windows_rounded,
+                    size: 40, color: AppColors.accentFill),
+                const SizedBox(height: 10),
+                Text(
+                  'WenHeChat ${parsed.loginDevice ?? '桌面端'} 扫码登录',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '已成功识别扫码登录协议二维码${(parsed.loginToken?.isNotEmpty ?? false) ? '（会话凭证：${parsed.loginToken!.substring(0, parsed.loginToken!.length > 10 ? 10 : parsed.loginToken!.length)}…）' : ''}。\n服务端扫码登录授权通道将在下一版本开放。',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 13, height: 1.55, color: AppColors.slate500),
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('知道了'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
       builder: (ctx) => AppSheet(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                '开始新对话',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.ink,
+                '扫码结果',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.fill2,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: SelectableText(
+                  parsed.raw,
+                  style: const TextStyle(
+                      fontSize: 13.5, height: 1.5, color: AppColors.ink),
                 ),
               ),
-              const SizedBox(height: 4),
-              const Text(
-                '选择一种方式与同事沟通',
-                style: TextStyle(fontSize: 12, color: AppColors.slate500),
-              ),
               const SizedBox(height: 16),
-              ActionTile(
-                icon: Icons.person_outline,
-                title: '发起单聊',
-                subtitle: '与一位成员开始一对一聊天',
-                onTap: () => Navigator.of(ctx).pop('single'),
-              ),
-              const SizedBox(height: 10),
-              ActionTile(
-                icon: Icons.groups_outlined,
-                title: '新建群聊',
-                subtitle: '邀请多位成员建立群组',
-                onTap: () => Navigator.of(ctx).pop('group'),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('关闭'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () async {
+                        await Clipboard.setData(
+                            ClipboardData(text: parsed.raw));
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) showAppSnack(context, '已复制扫码内容');
+                      },
+                      child: const Text('复制内容'),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
       ),
     );
-    if (action == 'single') await _startSingle();
+  }
+
+  /// 微信风格右上角「+」深色悬浮菜单（发起群聊 / 发起单聊 / 扫一扫 / 管理面板，无收付款）
+  Future<void> _showNewChatSheet() async {
+    FocusScope.of(context).unfocus();
+    final renderBox =
+        _addMenuKey.currentContext?.findRenderObject() as RenderBox?;
+    final topOffset = renderBox != null
+        ? renderBox.localToGlobal(Offset(0, renderBox.size.height)).dy + 6
+        : MediaQuery.paddingOf(context).top + 64;
+
+    final action = await showGeneralDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭菜单',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (ctx, _, __) => Stack(
+        children: [
+          Positioned(
+            top: topOffset,
+            right: 12,
+            child: Material(
+              color: Colors.transparent,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 14),
+                    child: CustomPaint(
+                      size: const Size(14, 7),
+                      painter: _PopoverArrowPainter(const Color(0xFF4C4C4C)),
+                    ),
+                  ),
+                  Container(
+                    width: 162,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4C4C4C),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x3D000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _wxPopoverItem(
+                            ctx, Icons.chat_bubble_rounded, '发起群聊', 'group'),
+                        const Divider(
+                            height: 0.5,
+                            thickness: 0.5,
+                            indent: 46,
+                            color: Color(0x1FFFFFFF)),
+                        _wxPopoverItem(
+                            ctx, Icons.person_add_alt_1_rounded, '发起单聊', 'single'),
+                        const Divider(
+                            height: 0.5,
+                            thickness: 0.5,
+                            indent: 46,
+                            color: Color(0x1FFFFFFF)),
+                        _wxPopoverItem(
+                            ctx, Icons.qr_code_scanner_rounded, '扫一扫', 'scan'),
+                        const Divider(
+                            height: 0.5,
+                            thickness: 0.5,
+                            indent: 46,
+                            color: Color(0x1FFFFFFF)),
+                        _wxPopoverItem(ctx, Icons.admin_panel_settings_rounded,
+                            '管理面板', 'admin'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      transitionBuilder: (_, anim, __, child) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(
+            CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+          ),
+          alignment: Alignment.topRight,
+          child: child,
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
     if (action == 'group') await _startGroup();
+    if (action == 'single') await _startSingle();
+    if (action == 'scan') await _openQrScanner();
+    if (action == 'admin') await _openAdminPanel();
+  }
+
+  Widget _wxPopoverItem(
+      BuildContext ctx, IconData icon, String label, String value) {
+    return InkWell(
+      onTap: () => Navigator.of(ctx).pop(value),
+      splashColor: Colors.white12,
+      highlightColor: Colors.white10,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13.5),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: Colors.white),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _startSingle() async {
@@ -715,11 +1008,14 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                           ),
                         ),
                       ),
-                      GlassIconButton(
-                        tooltip: '开始新对话',
-                        icon: Icons.edit_square,
-                        size: 38,
-                        onPressed: _showNewChatSheet,
+                      KeyedSubtree(
+                        key: _addMenuKey,
+                        child: GlassIconButton(
+                          tooltip: '开始新对话',
+                          icon: Icons.add_circle_outline_rounded,
+                          size: 38,
+                          onPressed: _showNewChatSheet,
+                        ),
                       ),
                     ] else if (_tab == 1) ...[
                       GlassIconButton(
@@ -1171,6 +1467,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
                                 imageUrl: entry.value.avatarUrl,
                                 size: 46,
                                 isGroup: true,
+                                groupMembers: entry.value.members,
                               ),
                               const SizedBox(width: 12),
                               Expanded(
@@ -1489,6 +1786,34 @@ class _ConversationsScreenState extends State<ConversationsScreen>
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
+              _meTile(
+                Icons.admin_panel_settings_outlined,
+                '管理面板',
+                _openAdminPanel,
+                trailingText: '分组 · 员工 · 白名单',
+              ),
+              if (Platform.isAndroid) ...[
+                const Divider(indent: 60, height: 0.5, thickness: 0.5),
+                _meTile(
+                  Icons.qr_code_scanner_rounded,
+                  '扫一扫',
+                  _openQrScanner,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: AppColors.line2, width: 0.6),
+            boxShadow: AppColors.softShadow,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
               _meTile(Icons.settings_outlined, '设置', () async {
                 await Navigator.of(context).push(
                   MaterialPageRoute(
@@ -1752,6 +2077,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
               imageUrl: conv?.avatarUrl ?? hit.message.senderAvatar,
               size: 44,
               isGroup: conv?.type == 'group',
+              groupMembers: conv?.members,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1850,6 +2176,7 @@ class _ConversationsScreenState extends State<ConversationsScreen>
               imageUrl: item.avatarUrl,
               size: 50,
               isGroup: item.type == 'group',
+              groupMembers: item.members,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -2072,4 +2399,23 @@ class _ConversationSkeletonState extends State<_ConversationSkeleton>
       },
     );
   }
+}
+
+class _PopoverArrowPainter extends CustomPainter {
+  final Color color;
+  const _PopoverArrowPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(size.width / 2, 0)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PopoverArrowPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

@@ -313,6 +313,14 @@ public class ChatController {
         return ApiResponse.ok(Map.of("url", chat.uploadVideo(user, file)));
     }
 
+    @PostMapping(value = "/voice", consumes = "multipart/form-data")
+    public ApiResponse<Map<String, String>> voice(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam("file") MultipartFile file) {
+        SiteAuthService.AuthUser user = auth.requireUser(SiteAuthService.parseToken(authorization));
+        return ApiResponse.ok(Map.of("url", chat.uploadVoice(user, file)));
+    }
+
     /** 检查客户端最新版本（公开只读接口，登录前亦可提示更新）。 */
     @GetMapping("/update")
     public ApiResponse<ChatViews.UpdateCheck> checkUpdate(

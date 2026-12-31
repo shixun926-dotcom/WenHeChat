@@ -36,3 +36,5 @@ Thumbs.db
 *.jks
 *.keystore
 key.properties
+
+!flutter/chat_app/android/app/libs/*.jar

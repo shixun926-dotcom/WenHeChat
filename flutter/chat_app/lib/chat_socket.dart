@@ -44,6 +44,8 @@ class ChatSocket {
       StreamController<int>.broadcast();
   final StreamController<Map<String, dynamic>> _updateState =
       StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _voicePlayback =
+      StreamController<Map<String, dynamic>>.broadcast();
   final List<String> _pendingCallActions = [];
   final Map<String, Map<String, dynamic>> _incomingCalls = {};
   String? _pendingAutoAcceptCallId;
@@ -68,6 +70,11 @@ class ChatSocket {
         if (call.method == 'updateProgress') {
           final pct = call.arguments is num ? (call.arguments as num).toInt() : 0;
           if (!_updateProgress.isClosed) _updateProgress.add(pct);
+          return;
+        }
+        if (call.method == 'voicePlayback' && call.arguments is Map) {
+          final map = Map<String, dynamic>.from(call.arguments as Map);
+          if (!_voicePlayback.isClosed) _voicePlayback.add(map);
           return;
         }
         if (call.method == 'signal') {
@@ -344,6 +351,7 @@ class ChatSocket {
   Stream<UpdateInfo> get updates => _updates.stream;
   Stream<int> get updateProgress => _updateProgress.stream;
   Stream<Map<String, dynamic>> get updateState => _updateState.stream;
+  Stream<Map<String, dynamic>> get voicePlayback => _voicePlayback.stream;
   String get lastStatus => _lastStatus;
   bool get isConnected => _lastStatus == 'connected';
 
@@ -568,5 +576,6 @@ class ChatSocket {
     _updates.close();
     _updateProgress.close();
     _updateState.close();
+    _voicePlayback.close();
   }
 }

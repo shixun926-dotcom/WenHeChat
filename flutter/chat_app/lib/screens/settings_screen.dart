@@ -24,11 +24,13 @@ class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
   late final proxy = TextEditingController(text: widget.api.store.proxy);
   late bool alerts = widget.api.store.alerts;
+  late bool bgKeepalive = widget.api.store.bgKeepalive;
   bool busy = false;
   bool _notifPermitted = true;
   bool _ignoringBattery = true;
   bool _bgConnected = false;
   bool _bgFreezeDetected = false;
+  bool _keepaliveChannelVisible = false;
   String _oemHint = '电池设为「不受限制」，允许后台运行';
 
   @override
@@ -57,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         _ignoringBattery = status['ignoringBattery'] != false;
         _bgConnected = status['bgConnected'] == true;
         _bgFreezeDetected = status['bgFreezeDetected'] == true;
+        _keepaliveChannelVisible = status['keepaliveChannelVisible'] == true;
         final hint = (status['oemHint'] ?? '').toString().trim();
         if (hint.isNotEmpty) _oemHint = hint;
       });
@@ -73,6 +76,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         'myPid': store.myPid,
         'proxy': store.proxy,
         'alerts': store.alerts,
+        'bgKeepalive': store.bgKeepalive,
       });
     } catch (_) {}
   }
@@ -97,6 +101,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> _toggleBgKeepalive(bool enabled) async {
+    setState(() => bgKeepalive = enabled);
+    await run(() async {
+      await widget.api.store.setBgKeepalive(enabled);
+      await _syncNativeAuth();
+      await _refreshNotifStatus();
+    });
   }
 
   Future<void> _toggleAlerts(bool enabled) async {
@@ -251,7 +264,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                 color: AppColors.ink,
                               ),
                             ),
-                            if (Platform.isAndroid && alerts) ...[
+                            if (Platform.isAndroid && alerts && bgKeepalive) ...[
                               const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -360,6 +373,94 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                   ],
                   if (Platform.isAndroid && alerts) ...[
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Divider(indent: 44),
+                    ),
+                    Row(
+                      children: [
+                        _iconBadge(Icons.bolt_rounded),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '后台实时连接',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  color: AppColors.ink,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                '秒级推送新消息（状态栏不常驻图标）；关闭后改用低功耗定时检查',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.slate500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch.adaptive(
+                          value: bgKeepalive,
+                          onChanged: busy ? null : _toggleBgKeepalive,
+                        ),
+                      ],
+                    ),
+                    if (bgKeepalive && _keepaliveChannelVisible) ...[
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 10),
+                        child: Divider(indent: 44),
+                      ),
+                      SpringTap(
+                        onTap: () => ChatSocket.device
+                            .invokeMethod('openKeepaliveChannelSettings'),
+                        pressedScale: 0.98,
+                        child: Row(
+                          children: [
+                            _iconBadge(Icons.visibility_off_outlined),
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '隐藏通知栏静默占位',
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      color: AppColors.ink,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  SizedBox(height: 2),
+                                  Text(
+                                    '关闭「后台连接服务」单通道即可彻底隐藏，不影响新消息提醒',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.slate500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('去关闭',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: AppColors.accentText,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(width: 2),
+                            const Icon(Icons.chevron_right_rounded,
+                                size: 18, color: AppColors.label3),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                  if (Platform.isAndroid && alerts && bgKeepalive) ...[
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 10),
                       child: Divider(indent: 44),
@@ -540,7 +641,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '管理员设置',
+                            '企业管理面板',
                             style: TextStyle(
                               fontSize: 15.5,
                               fontWeight: FontWeight.w500,

@@ -270,7 +270,13 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
           children: [
             Row(
               children: [
-                AppAvatar(name: title, imageUrl: _conv.avatarUrl, size: 42, isGroup: true),
+                AppAvatar(
+                  name: title,
+                  imageUrl: _conv.avatarUrl,
+                  size: 42,
+                  isGroup: true,
+                  groupMembers: _conv.members,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(

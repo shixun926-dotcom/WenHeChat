@@ -366,6 +366,7 @@ class ReplyPreview {
     if (kind == 'image') return '[图片]';
     if (kind == 'sticker') return '[动画表情]';
     if (kind == 'video') return '[视频]';
+    if (kind == 'voice') return '[语音]';
     if (kind == 'file') return '[文件] $content';
     return content;
   }
@@ -533,13 +534,14 @@ class ChatMessage {
   ReplyPreview toReplyPreview() {
     final text = recalled
         ? ''
-        : (kind == 'image'
-            ? '[图片]'
-            : (kind == 'sticker'
-                ? '[动画表情]'
-                : (kind == 'video'
-                    ? '[视频]'
-                    : (kind == 'file' ? '[文件] $content' : content))));
+        : switch (kind) {
+            'image' => '[图片]',
+            'sticker' => '[动画表情]',
+            'video' => '[视频]',
+            'voice' => '[语音]',
+            'file' => '[文件] $content',
+            _ => content,
+          };
     return ReplyPreview(
       id: id,
       senderPid: senderPid,

@@ -6,6 +6,7 @@ import 'package:chat_app/screens/conversations_screen.dart';
 import 'package:chat_app/screens/friend_profile_screen.dart';
 import 'package:chat_app/screens/group_settings_screen.dart';
 import 'package:chat_app/screens/image_preview_screen.dart';
+import 'package:chat_app/screens/image_send_editor_screen.dart';
 import 'package:chat_app/screens/login_screen.dart';
 import 'package:chat_app/screens/profile_edit_screen.dart';
 import 'package:chat_app/store.dart';
@@ -364,7 +365,13 @@ void main() {
     await openList(tester, scale: 1.3);
     await tester.tap(find.byTooltip('开始新对话'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('新建群聊'));
+    // 微信风格右上角「+」深色菜单：含发起群聊、发起单聊、扫一扫、管理面板，明确不含收付款
+    expect(find.text('发起群聊'), findsOneWidget);
+    expect(find.text('发起单聊'), findsOneWidget);
+    expect(find.text('扫一扫'), findsOneWidget);
+    expect(find.text('管理面板'), findsOneWidget);
+    expect(find.text('收付款'), findsNothing);
+    await tester.tap(find.text('发起群聊'));
     await tester.pumpAndSettle();
     tester.view.viewInsets = const FakeViewPadding(bottom: 315);
     await tester.pumpAndSettle();
@@ -391,14 +398,22 @@ void main() {
     expect(find.byTooltip('视频通话'), findsOneWidget);
     // 单聊顶栏 + 对方消息气泡头像（2 个 AppAvatar）
     expect(find.byType(AppAvatar), findsNWidgets(2));
-    expect(
-        tester
-            .widget<SpringTap>(
-                find.widgetWithIcon(SpringTap, Icons.arrow_upward_rounded))
-            .onTap,
-        isNull);
+    // 微信风格底栏：空输入时展示「语音切换」「表情」「+ 更多功能」，隐藏发送按钮
+    expect(find.byTooltip('切换语音输入'), findsOneWidget);
+    expect(find.byTooltip('表情与自定义表情包'), findsOneWidget);
+    expect(find.byTooltip('更多功能'), findsOneWidget);
+    expect(find.byTooltip('发送'), findsNothing);
+    // 切换至语音输入模式展示「按住 说话」并可切回文字输入
+    await tester.tap(find.byTooltip('切换语音输入'));
+    await tester.pumpAndSettle();
+    expect(find.text('按住 说话'), findsOneWidget);
+    await tester.tap(find.byTooltip('切换文字输入'));
+    await tester.pumpAndSettle();
+    expect(find.text('按住 说话'), findsNothing);
+    // 输入文字后最右侧「+」平滑切换为微信风格「发送」按钮
     await tester.enterText(find.byType(TextField), '第一行\n第二行');
     await tester.pumpAndSettle();
+    expect(find.byTooltip('发送'), findsOneWidget);
     await tester.tap(find.byTooltip('发送'));
     await tester.pumpAndSettle();
     expect(find.text('第一行\n第二行'), findsOneWidget);
@@ -406,8 +421,14 @@ void main() {
     expect(find.byType(AppAvatar), findsNWidgets(3));
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
         isEmpty);
-    // 验证拍摄按钮弹出照片与 15 秒短视频选项
-    await tester.tap(find.byTooltip('拍摄照片或 15 秒视频'));
+    // 点击「+」展开微信风格功能面板（相册 / 拍摄 / 文件 / 语音通话 / 视频通话），并验证拍摄入口
+    await tester.tap(find.byTooltip('更多功能'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('wx-plus-tray')), findsOneWidget);
+    expect(find.text('相册'), findsOneWidget);
+    expect(find.text('拍摄'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    await tester.tap(find.text('拍摄'));
     await tester.pumpAndSettle();
     expect(find.text('拍摄照片'), findsOneWidget);
     expect(find.text('拍摄视频（15 秒内）'), findsOneWidget);
@@ -730,20 +751,76 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       theme: buildAppTheme(),
       home: const ImagePreviewScreen(
-        url: 'https://example.org/test.png',
-        heroTag: 'test-hero',
+        url: 'https://example.org/test1.png',
+        heroTag: 'test-hero-1',
+        items: [
+          ImagePreviewItem(
+            url: 'https://example.org/test1.png',
+            heroTag: 'test-hero-1',
+          ),
+          ImagePreviewItem(
+            url: 'https://example.org/test2.png',
+            heroTag: 'test-hero-2',
+          ),
+        ],
+        initialIndex: 0,
       ),
     ));
     await tester.pump();
     final iv = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
-    expect(iv.maxScale, 8.0);
-    expect(find.text('100%'), findsOneWidget);
-    await tester.tap(find.byTooltip('放大'));
+    expect(iv.minScale, 1.0);
+    expect(iv.maxScale, 6.0);
+    // 1.0x 适应窗口时禁止单指拖动乱移，并将水平拖动交给 PageView 左右切换图片
+    expect(iv.panEnabled, isFalse);
+    expect(iv.boundaryMargin, EdgeInsets.zero);
+    expect(find.text('1 / 2'), findsOneWidget);
+    // 微信风格看图：无中央悬浮 100% 胶囊和「还原」条，底部展示旋转/保存/关闭圆形按钮
+    expect(find.text('100%'), findsNothing);
+    expect(find.text('还原'), findsNothing);
+    expect(find.byTooltip('旋转 90°'), findsOneWidget);
+    expect(find.byTooltip('保存图片'), findsOneWidget);
+    expect(find.byTooltip('关闭'), findsOneWidget);
+    // 验证底部按钮位于屏幕底栏区域而非屏幕中央
+    final closePos = tester.getCenter(find.byTooltip('关闭'));
+    expect(closePos.dy, greaterThan(720));
+    await tester.tap(find.byTooltip('旋转 90°'));
     await tester.pumpAndSettle();
-    expect(find.text('140%'), findsOneWidget);
-    await tester.tap(find.text('还原'));
+    final rot = tester.widget<RotatedBox>(find.byType(RotatedBox));
+    expect(rot.quarterTurns, 1);
+    // 左右滑动切换至第 2 张图片
+    await tester.drag(find.byType(PageView), const Offset(-300, 0));
     await tester.pumpAndSettle();
-    expect(find.text('100%'), findsOneWidget);
+    expect(find.text('2 / 2'), findsOneWidget);
+  });
+
+  testWidgets('AppAvatar renders WeChat 1..9 member collage for default group avatars',
+      (tester) async {
+    expect(AppAvatar.groupRowCounts(1), [1]);
+    expect(AppAvatar.groupRowCounts(2), [2]);
+    expect(AppAvatar.groupRowCounts(3), [1, 2]);
+    expect(AppAvatar.groupRowCounts(4), [2, 2]);
+    expect(AppAvatar.groupRowCounts(5), [2, 3]);
+    expect(AppAvatar.groupRowCounts(6), [3, 3]);
+    expect(AppAvatar.groupRowCounts(7), [1, 3, 3]);
+    expect(AppAvatar.groupRowCounts(8), [2, 3, 3]);
+    expect(AppAvatar.groupRowCounts(9), [3, 3, 3]);
+
+    final members5 = [
+      for (var i = 1; i <= 5; i++)
+        Member(pid: 'u$i', name: '成员$i', role: i == 1 ? 'owner' : 'member'),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: AppAvatar(
+          name: '测试群',
+          isGroup: true,
+          size: 50,
+          groupMembers: members5,
+        ),
+      ),
+    ));
+    expect(find.byKey(const ValueKey('wx-group-avatar-5')), findsOneWidget);
+    expect(find.byIcon(Icons.people_alt_outlined), findsNothing);
   });
 
   test('AppAvatar.thumbnailUrl optimizes Aliyun OSS avatars only', () {
@@ -758,5 +835,89 @@ void main() {
       'https://example.com/a.jpg',
     );
     expect(AppAvatar.thumbnailUrl('  '), isEmpty);
+  });
+
+  testWidgets('ImageSendEditorScreen renders WeChat edit/original/send bar and voice bubble plays',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+
+    var voiceTapped = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: Scaffold(
+        body: MessageBubble(
+          message: ChatMessage(
+            id: 101,
+            conversationId: 1,
+            senderPid: 'p2',
+            senderName: '林知夏',
+            kind: 'voice',
+            content: '8',
+            imageUrl: 'https://wenheblue.cn/oss-img/chat/2026/12/sample.m4a',
+            clientMsgId: 'voice-101',
+            createdAt: DateTime.now(),
+          ),
+          mine: false,
+          group: false,
+          showAvatar: true,
+          onVoiceTap: () => voiceTapped = true,
+        ),
+      ),
+    ));
+    expect(find.text('8"'), findsOneWidget);
+    await tester.tap(find.text('8"'));
+    expect(voiceTapped, isTrue);
+
+    ImageSendResult? result;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: Builder(
+        builder: (ctx) => Center(
+          child: ElevatedButton(
+            onPressed: () async {
+              result = await Navigator.of(ctx).push<ImageSendResult>(
+                MaterialPageRoute(
+                  builder: (_) => const ImageSendEditorScreen(
+                    filePath: '/tmp/nonexistent_preview.jpg',
+                    initialFileSize: 204800,
+                    allowOriginal: true,
+                  ),
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('wx-image-send-bar')), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('原图'), findsOneWidget);
+    expect(find.text('发送'), findsOneWidget);
+
+    // 点击「编辑」进入画笔/马赛克/文字/旋转/裁剪工具栏再返回
+    await tester.tap(find.text('编辑'));
+    await tester.pumpAndSettle();
+    expect(find.text('画笔'), findsOneWidget);
+    expect(find.text('马赛克'), findsOneWidget);
+    expect(find.text('文字'), findsOneWidget);
+    expect(find.text('旋转'), findsOneWidget);
+    expect(find.text('裁剪'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 勾选「原图」并点击「发送」
+    await tester.tap(find.byKey(const ValueKey('wx-original-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('原图 (200.0 KB)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('wx-image-send-btn')));
+    await tester.pumpAndSettle();
+    expect(result, isNotNull);
+    expect(result!.sendOriginal, isTrue);
+    expect(result!.edited, isFalse);
   });
 }

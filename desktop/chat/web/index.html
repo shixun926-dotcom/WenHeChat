@@ -51,6 +51,9 @@
   <symbol id="cutIcon" viewBox="0 0 24 24"><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="6.5" cy="17.5" r="2.5"/><path d="M20 5 8.5 15.8M14 14l6 5M8.5 8.2 12 11.5"/></symbol>
   <symbol id="fitIcon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></symbol>
   <symbol id="playIcon" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="lockIcon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></symbol>
+  <symbol id="micIcon" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+  <symbol id="cropIcon" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></symbol>
 </svg>
 
 <main id="welcome">
@@ -93,7 +96,7 @@
 <label>HTTP 代理<input id="proxy" placeholder="主机:端口，留空直连"></label>
 <button id="applyProxy" type="button">应用代理并重新加载</button></details>
 </form>
-<small>Windows · v0.5.5</small>
+<small>Windows · v0.5.9</small>
 </main>
 
 <main id="app" hidden>
@@ -112,6 +115,9 @@
     <button id="tabContacts" type="button" role="tab" aria-selected="false" class="railBtn" title="通讯录" aria-label="通讯录">
       <svg aria-hidden="true"><use href="#contactsIcon"/></svg>
     </button>
+    <button id="tabAdmin" type="button" role="tab" aria-selected="false" class="railBtn" title="管理面板" aria-label="管理面板">
+      <svg aria-hidden="true"><use href="#shieldIcon"/></svg>
+    </button>
   </div>
   <div class="railBottom">
     <button id="settingsBtn" type="button" class="railBtn" title="设置" aria-label="设置">
@@ -127,7 +133,14 @@
       <svg aria-hidden="true"><use href="#searchIcon"/></svg>
       <input type="search" id="search" placeholder="搜索" aria-label="搜索会话、成员或消息">
     </div>
-    <button id="add" type="button" class="addBtn" title="新建会话" aria-label="新建会话"><svg><use href="#plusIcon"/></svg></button>
+    <div class="addMenuAnchor">
+      <button id="add" type="button" class="addBtn" title="更多操作" aria-label="新建会话或打开面板" aria-expanded="false" aria-haspopup="menu"><svg><use href="#plusIcon"/></svg></button>
+      <div id="addMenu" class="wxAddMenu" hidden role="menu" aria-label="快捷功能">
+        <button id="addMenuGroup" type="button" class="wxAddMenuItem" role="menuitem"><svg aria-hidden="true"><use href="#groupIcon"/></svg><span>发起群聊</span></button>
+        <button id="addMenuSingle" type="button" class="wxAddMenuItem" role="menuitem"><svg aria-hidden="true"><use href="#chatIcon"/></svg><span>发起单聊</span></button>
+        <button id="addMenuAdmin" type="button" class="wxAddMenuItem" role="menuitem"><svg aria-hidden="true"><use href="#shieldIcon"/></svg><span>管理面板</span></button>
+      </div>
+    </div>
     <span id="sideTitle" class="srOnly">消息</span>
   </header>
   <div id="rooms" aria-label="会话列表"></div>
@@ -188,6 +201,83 @@
         <svg aria-hidden="true"><use href="#videoIcon"/></svg>
         <span>视频通话</span>
       </button>
+    </div>
+  </div>
+</section>
+
+<!-- Standalone Enterprise Admin Panel Workspace -->
+<section id="adminWorkspace" class="adminWorkspace" hidden aria-label="企业管理面板">
+  <header class="adminWsHeader">
+    <div class="adminWsTitle">
+      <span class="adminWsBadge"><svg aria-hidden="true"><use href="#shieldIcon"/></svg></span>
+      <div>
+        <h2>企业管理面板</h2>
+        <small id="adminWsSubtitle">独立控制台 · 通讯录分组、员工账号与白名单准入管理</small>
+      </div>
+    </div>
+    <div id="adminWsActions" class="adminWsActions" hidden>
+      <button id="adminRefreshAllBtn" type="button" class="chipBtn" title="刷新全部企业数据">刷新数据</button>
+      <button id="adminLockBtn" type="button" class="danger chipBtn" title="锁定管理面板并清除内存中的令牌"><svg class="miniIcon" aria-hidden="true"><use href="#lockIcon"/></svg>锁定退出</button>
+    </div>
+  </header>
+  <div class="adminWsBody">
+    <div id="adminAuthBox" class="adminAuthCard">
+      <div class="adminAuthIcon"><svg aria-hidden="true"><use href="#shieldIcon"/></svg></div>
+      <h3>验证企业管理员令牌</h3>
+      <p class="muted">令牌仅保存在当前会话内存中，锁定退出或登出后立即清除。验证后可统一管理企业通讯录分组、指派或注销员工账号及维护白名单。</p>
+      <label>管理员令牌<input id="secret" type="password" autocomplete="off" placeholder="请输入企业管理员令牌"></label>
+      <button id="verify" type="button" class="primary full">验证令牌并进入管理面板</button>
+    </div>
+
+    <div id="permissions" class="adminConsole" hidden>
+      <div class="adminStats">
+        <div class="adminStatCard">
+          <small>通讯录分组</small>
+          <strong id="adminStatGroups">0</strong>
+        </div>
+        <div class="adminStatCard">
+          <small>企业员工</small>
+          <strong id="adminStatUsers">0</strong>
+        </div>
+        <div class="adminStatCard">
+          <small>白名单成员</small>
+          <strong id="adminStatWhitelist">0</strong>
+        </div>
+      </div>
+
+      <div class="segTabs adminTabs" role="tablist" aria-label="企业管理模块">
+        <button id="adminTabGroups" type="button" role="tab" aria-selected="true" class="active">通讯录分组</button>
+        <button id="adminTabUsers" type="button" role="tab" aria-selected="false">员工管理</button>
+        <button id="adminTabWhitelist" type="button" role="tab" aria-selected="false">白名单准入</button>
+      </div>
+
+      <div id="adminPaneGroups" class="adminPane">
+        <div class="row adminAddRow">
+          <input id="newGroupName" maxlength="40" placeholder="输入新分组名称（如：研发部）" aria-label="新分组名称">
+          <button id="createGroupBtn" type="button" class="primary">添加分组</button>
+          <button id="sortGroupsAlphaBtn" type="button" title="按汉语拼音首字母排序">按首字母排序</button>
+        </div>
+        <small class="muted adminTip">分组按以下顺序平铺展示在所有员工的通讯录中，支持一键按首字母排序或上下微调。</small>
+        <div id="adminGroupList" class="adminScroll"></div>
+      </div>
+
+      <div id="adminPaneUsers" class="adminPane" hidden>
+        <div class="row adminAddRow">
+          <input id="adminUserSearch" type="search" placeholder="搜索员工姓名、聊天号、账号或分组" aria-label="搜索员工">
+          <button id="adminRefreshUsersBtn" type="button">刷新</button>
+        </div>
+        <small class="muted adminTip">可直接指派员工所属分组，或执行账号注销（立即踢下线且不可恢复）。</small>
+        <div id="adminUserList" class="adminScroll"></div>
+      </div>
+
+      <div id="adminPaneWhitelist" class="adminPane" hidden>
+        <p id="policy"></p>
+        <div class="row adminAddRow">
+          <input id="grantAccount" placeholder="手机号或邮箱" aria-label="授权账号">
+          <button id="grant" type="button" class="primary">授权</button>
+        </div>
+        <div id="whitelist" class="adminScroll"></div>
+      </div>
     </div>
   </div>
 </section>
@@ -260,15 +350,36 @@
         <button id="replyCancel" type="button" class="chipBtn" title="取消引用" aria-label="取消引用">✕</button>
       </div>
       <div class="composerTools">
-        <button id="emojiBtn" type="button" class="toolBtn" title="表情" aria-label="表情" aria-expanded="false"><svg><use href="#emojiIcon"/></svg></button>
-        <button id="photo" type="button" class="toolBtn" title="发送高清图片" aria-label="发送高清图片"><svg><use href="#imageIcon"/></svg></button>
-        <button id="cameraBtn" type="button" class="toolBtn" title="拍摄照片或 15 秒视频" aria-label="拍摄"><svg><use href="#cameraIcon"/></svg></button>
-        <button id="attach" type="button" class="toolBtn" title="发送文件（最大 20 MB）" aria-label="发送文件"><svg><use href="#folderIcon"/></svg></button>
-        <label class="origToggle" id="composerOrigLabel" title="普通模式：生成高清预览并清理拍摄信息；原图模式：保留原始字节供对方按需下载（可能包含 GPS/拍摄设备信息）">
-          <input type="checkbox" id="sendOriginalToggle">
-          <span>原图</span>
-        </label>
-        <input hidden type="file" id="file">
+        <button id="voiceBtn" type="button" class="toolBtn" title="发送语音消息" aria-label="发送语音消息" aria-pressed="false"><svg><use href="#micIcon"/></svg></button>
+        <button id="emojiBtn" type="button" class="toolBtn" title="表情与自定义表情包" aria-label="表情" aria-expanded="false"><svg><use href="#emojiIcon"/></svg></button>
+        <div class="composerPlusAnchor">
+          <button id="composerPlusBtn" type="button" class="toolBtn" title="更多功能（相册 / 拍摄 / 文件）" aria-label="更多功能" aria-expanded="false"><svg><use href="#plusIcon"/></svg></button>
+          <div id="composerPlusTray" class="composerPlusTray" hidden role="menu" aria-label="更多发送功能">
+            <button id="photo" type="button" class="plusTrayItem" role="menuitem">
+              <span class="plusTrayIcon"><svg aria-hidden="true"><use href="#imageIcon"/></svg></span>
+              <span>相册</span>
+            </button>
+            <button id="cameraBtn" type="button" class="plusTrayItem" role="menuitem">
+              <span class="plusTrayIcon"><svg aria-hidden="true"><use href="#cameraIcon"/></svg></span>
+              <span>拍摄</span>
+            </button>
+            <button id="attach" type="button" class="plusTrayItem" role="menuitem">
+              <span class="plusTrayIcon"><svg aria-hidden="true"><use href="#folderIcon"/></svg></span>
+              <span>文件</span>
+            </button>
+          </div>
+        </div>
+        <input hidden type="file" id="file" multiple>
+      </div>
+      <div id="voiceRecorderBar" class="voiceRecorderBar" hidden>
+        <span class="voiceRecDot"></span>
+        <span id="voiceRecStatus" class="voiceRecStatus">正在录音…</span>
+        <div id="voiceRecBars" class="voiceRecBars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <span id="voiceRecTimer" class="voiceRecTimer mono">00:00 / 01:00</span>
+        <div class="voiceRecActions">
+          <button id="voiceRecCancel" type="button" class="chipBtn">取消</button>
+          <button id="voiceRecSend" type="button" class="wxGreenBtn">发送语音</button>
+        </div>
       </div>
       <textarea id="text" maxlength="2000" placeholder="输入消息…" aria-label="输入消息" title="Enter 发送，Shift + Enter 换行" rows="2"></textarea>
       <div class="composerFoot">
@@ -364,21 +475,86 @@
 </section>
 </main>
 
-<dialog id="pasteDialog"><header><h2 class="grow">发送剪贴板图片</h2><button data-close>取消</button></header>
-  <div class="pastePreviewWrap"><img id="pastePreviewImg" alt="粘贴图片预览"></div>
-  <small id="pasteMeta" class="muted"></small>
-  <div class="pasteModeRow">
-    <label class="origToggle"><input type="checkbox" id="pasteOriginalToggle"><span>发送原图</span></label>
-    <small id="pasteModeHint" class="muted"></small>
+<dialog id="pasteDialog" class="wxSendImgDialog" aria-label="发送图片">
+  <header class="wxSendTop">
+    <div class="wxSendTopMeta">
+      <strong id="pasteTitle">发送图片</strong>
+      <small id="pasteMeta"></small>
+    </div>
+    <div id="pasteMultiNav" class="wxSendMultiNav" hidden>
+      <button id="pastePrevBtn" type="button" class="viewerWinBtn" title="上一张">‹</button>
+      <span id="pasteIdxLabel" class="mono">1 / 1</span>
+      <button id="pasteNextBtn" type="button" class="viewerWinBtn" title="下一张">›</button>
+    </div>
+    <button id="pasteCancel" type="button" class="viewerCloseBtn" title="关闭 (Esc)" aria-label="关闭">✕</button>
+  </header>
+  <div id="pasteStage" class="wxSendStage">
+    <img id="pastePreviewImg" alt="图片发送预览" draggable="false">
+    <canvas id="pasteEditCanvas" hidden></canvas>
+  </div>
+  <div id="pasteEditBar" class="wxEditToolbar" hidden>
+    <div class="wxEditTools">
+      <button type="button" class="wxEditToolBtn active" data-etool="brush" title="画笔涂鸦">画笔</button>
+      <button type="button" class="wxEditToolBtn" data-etool="mosaic" title="马赛克打码">马赛克</button>
+      <button type="button" class="wxEditToolBtn" data-etool="text" title="点击添加文字标注">文字</button>
+      <button type="button" id="pasteEditRotate" class="wxEditToolBtn" title="顺时针旋转 90°">旋转</button>
+      <button type="button" class="wxEditToolBtn" data-etool="crop" title="框选裁剪区域">裁剪</button>
+      <button type="button" id="pasteApplyCrop" class="wxEditToolBtn wxEditAccent" hidden>应用裁剪</button>
+      <button type="button" id="pasteEditUndo" class="wxEditToolBtn" title="撤销一步">撤销</button>
+    </div>
+    <div id="pasteColorRow" class="wxColorRow">
+      <button type="button" class="wxColorDot active" data-color="#fa5151" style="background:#fa5151" aria-label="红色"></button>
+      <button type="button" class="wxColorDot" data-color="#ffc300" style="background:#ffc300" aria-label="黄色"></button>
+      <button type="button" class="wxColorDot" data-color="#07c160" style="background:#07c160" aria-label="绿色"></button>
+      <button type="button" class="wxColorDot" data-color="#10aeff" style="background:#10aeff" aria-label="蓝色"></button>
+      <button type="button" class="wxColorDot" data-color="#ffffff" style="background:#ffffff" aria-label="白色"></button>
+      <button type="button" class="wxColorDot" data-color="#191919" style="background:#191919" aria-label="黑色"></button>
+    </div>
+    <div class="wxEditDoneRow">
+      <button id="pasteEditCancel" type="button" class="wxDarkTextBtn">取消编辑</button>
+      <span class="grow"></span>
+      <button id="pasteEditDone" type="button" class="wxGreenBtn">完成编辑</button>
+    </div>
+  </div>
+  <footer id="pasteSendBar" class="wxSendBar">
+    <button id="pasteEditToggle" type="button" class="wxDarkTextBtn">编辑</button>
+    <label id="pasteOrigWrap" class="wxOrigCheck" title="勾选后保留原图原始字节，对方可按需无损下载">
+      <input type="checkbox" id="pasteOriginalToggle">
+      <span class="wxOrigCircle" aria-hidden="true"></span>
+      <span id="pasteOrigLabel">原图</span>
+    </label>
+    <button id="pasteConfirm" type="button" class="wxGreenBtn">发送</button>
+  </footer>
+</dialog>
+
+<dialog id="fileSendDialog" class="fileSendDialog" aria-label="发送文件与编辑">
+  <header><h2 class="grow">发送文件</h2><button data-close>取消</button></header>
+  <div class="fileSendMetaRow">
+    <span id="fileSendBadge" class="fileBadge ext-doc">FILE</span>
+    <div class="grow">
+      <small id="fileSendSize" class="muted"></small>
+      <small id="fileSendQueueHint" class="muted"></small>
+    </div>
+  </div>
+  <label class="fileSendLabel">文件名（发送前可编辑重命名）
+    <input id="fileSendName" type="text" maxlength="180" autocomplete="off">
+  </label>
+  <div id="fileTextEditWrap" class="fileTextEditWrap" hidden>
+    <div class="row" style="margin-bottom:6px">
+      <strong style="font-size:13px">编辑文本文件内容</strong>
+      <span class="grow"></span>
+      <small class="muted">支持直接修改后发送</small>
+    </div>
+    <textarea id="fileTextEditor" rows="8" spellcheck="false"></textarea>
   </div>
   <div class="row actions">
-    <button id="pasteCancel" type="button">取消</button>
+    <button id="fileSendCancel" type="button">取消</button>
     <span class="grow"></span>
-    <button id="pasteConfirm" type="button" class="primary">发送图片 (Enter)</button>
+    <button id="fileSendConfirm" type="button" class="wxGreenBtn">发送文件</button>
   </div>
 </dialog>
 
-<dialog id="contacts"><header><h2 class="grow">新建会话</h2><button data-close>关闭</button></header>
+<dialog id="contacts"><header><h2 class="grow" id="contactsTitle">新建会话</h2><button data-close>关闭</button></header>
 <input id="person" type="search" placeholder="搜索昵称或账号" aria-label="搜索昵称或账号">
 <div id="choices"></div>
 <small id="picked"></small><input id="group" maxlength="80" placeholder="群聊名称（选中多人时必填）" aria-label="群聊名称">
@@ -439,10 +615,10 @@
 <div class="infoGroup">
   <label class="wxToggleRow"><span>新消息通知</span><input type="checkbox" id="alerts"></label>
   <div class="infoRow"><span>服务器</span><span id="address"></span></div>
-  <div class="infoRow"><span>版本</span><span class="wxRight"><span class="mono">v0.5.5</span><button id="checkUpdate" type="button" class="chipBtn">检查更新</button></span></div>
+  <div class="infoRow"><span>版本</span><span class="wxRight"><span class="mono">v0.5.9</span><button id="checkUpdate" type="button" class="chipBtn">检查更新</button></span></div>
   <button id="openAdminBtn" type="button" class="wxRow">
-    <span class="wxLabelWithIcon"><svg class="miniIcon" aria-hidden="true"><use href="#shieldIcon"/></svg><span>管理员设置</span></span>
-    <span class="wxRight"><span class="wxVal">分组与员工管理</span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
+    <span class="wxLabelWithIcon"><svg class="miniIcon" aria-hidden="true"><use href="#shieldIcon"/></svg><span>企业管理面板</span></span>
+    <span class="wxRight"><span class="wxVal">独立控制台</span><svg class="chev" aria-hidden="true"><use href="#chevronIcon"/></svg></span>
   </button>
 </div>
 <details id="avTest"><summary>音视频检测</summary>
@@ -454,49 +630,6 @@
 <div class="row actions"><button id="avToggle" type="button">开始检测</button><button id="avSave" type="button">设为默认</button></div>
 </details>
 <button id="logout" type="button" class="danger full">退出登录</button>
-</dialog>
-
-<dialog id="adminDialog" class="adminDialog">
-  <header><h2 class="grow">管理员设置</h2><button data-close>关闭</button></header>
-  <div id="adminAuthBox" class="adminAuthBox">
-    <label>管理员令牌<input id="secret" type="password" autocomplete="off" placeholder="请输入企业管理员令牌"></label>
-    <button id="verify" type="button" class="primary full">验证令牌并进入管理</button>
-  </div>
-  <div id="permissions" hidden>
-    <div class="segTabs adminTabs" role="tablist" aria-label="企业管理模块">
-      <button id="adminTabGroups" type="button" role="tab" aria-selected="true" class="active">通讯录分组</button>
-      <button id="adminTabUsers" type="button" role="tab" aria-selected="false">员工管理</button>
-      <button id="adminTabWhitelist" type="button" role="tab" aria-selected="false">白名单准入</button>
-    </div>
-
-    <div id="adminPaneGroups" class="adminPane">
-      <div class="row adminAddRow">
-        <input id="newGroupName" maxlength="40" placeholder="输入新分组名称（如：研发部）" aria-label="新分组名称">
-        <button id="createGroupBtn" type="button" class="primary">添加分组</button>
-        <button id="sortGroupsAlphaBtn" type="button" title="按汉语拼音首字母排序">按首字母排序</button>
-      </div>
-      <small class="muted adminTip">分组按以下顺序平铺展示在所有员工的通讯录中，支持一键按首字母排序或上下微调。</small>
-      <div id="adminGroupList" class="adminScroll"></div>
-    </div>
-
-    <div id="adminPaneUsers" class="adminPane" hidden>
-      <div class="row adminAddRow">
-        <input id="adminUserSearch" type="search" placeholder="搜索员工姓名、聊天号、账号或分组" aria-label="搜索员工">
-        <button id="adminRefreshUsersBtn" type="button">刷新</button>
-      </div>
-      <small class="muted adminTip">可直接指派员工所属分组，或执行账号注销（立即踢下线且不可恢复）。</small>
-      <div id="adminUserList" class="adminScroll"></div>
-    </div>
-
-    <div id="adminPaneWhitelist" class="adminPane" hidden>
-      <p id="policy"></p>
-      <div class="row adminAddRow">
-        <input id="grantAccount" placeholder="手机号或邮箱" aria-label="授权账号">
-        <button id="grant" type="button" class="primary">授权</button>
-      </div>
-      <div id="whitelist" class="adminScroll"></div>
-    </div>
-  </div>
 </dialog>
 
 <dialog id="profileCard"><header><h2 class="grow">个人资料</h2><button data-close>关闭</button></header>
@@ -567,6 +700,7 @@
       <small id="viewerSub"></small>
     </div>
     <span id="viewerZoomPill" class="viewerZoomPill">100%</span>
+    <button id="viewerMax" type="button" class="viewerWinBtn" title="最大化 / 还原" aria-label="最大化">□</button>
     <button id="viewerClose" type="button" class="viewerCloseBtn" title="关闭 (Esc)" aria-label="关闭">✕</button>
   </header>
   <div id="viewerStage" class="viewerStage">
@@ -582,11 +716,13 @@
     </div>
   </div>
   <footer class="viewerBar">
+    <button id="viewerBarPrev" type="button" class="viewerBtn" title="上一张 (←)" aria-label="上一张">←</button>
+    <button id="viewerBarNext" type="button" class="viewerBtn" title="下一张 (→)" aria-label="下一张">→</button>
+    <span class="viewerSep" id="viewerNavSep"></span>
     <button id="viewerZoomOut" type="button" class="viewerBtn" title="缩小 (-)"><svg><use href="#zoomOutIcon"/></svg></button>
     <button id="viewerZoomIn" type="button" class="viewerBtn" title="放大 (+)"><svg><use href="#zoomInIcon"/></svg></button>
     <button id="viewerOneToOne" type="button" class="viewerBtn viewerTxtBtn" title="1:1 原图 / 适应窗口">1:1</button>
     <button id="viewerFit" type="button" class="viewerBtn" title="适应窗口"><svg><use href="#fitIcon"/></svg></button>
-    <span class="viewerSep"></span>
     <button id="viewerRotate" type="button" class="viewerBtn" title="顺时针旋转 90° (R)"><svg><use href="#rotateIcon"/></svg></button>
     <span class="viewerSep"></span>
     <button id="viewerOriginalBtn" type="button" class="viewerBtn viewerOrigBtn" hidden title="按需下载原始文件并校验 SHA-256">查看原图</button>

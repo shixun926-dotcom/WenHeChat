@@ -31,15 +31,17 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * 原生后台实时消息服务（remoteMessaging 前台服务）：
- * 独立于 Flutter UI 引擎运行原生 TLS WebSocket 长连接，即使切出应用、锁屏或系统暂停 Flutter 界面线程，
- * 依然保持在线实时收消息并立即弹出高优先级横幅通知；网络切换时自动重连并做一次未读补拉。
+ * 原生后台实时消息服务（静默 remoteMessaging 前台服务）：
+ * - 使用 IMPORTANCE_MIN + VISIBILITY_SECRET + FOREGROUND_SERVICE_DEFERRED，不显示顶部状态栏图标、不锁屏提醒、
+ *   不再反复推送「在线 · 实时接收新消息」占位通知；
+ * - 独立于 Flutter UI 运行原生 TLS WebSocket 长连接，收到新消息时通过 UnreadJob 弹出带精确未读条数的提醒。
  */
 class ChatNotifyService : Service() {
 
     companion object {
-        private const val OLD_KEEPALIVE_CHANNEL = "keepalive_v1"
-        private const val KEEPALIVE_CHANNEL = "keepalive_v2"
+        private const val OLD_KEEPALIVE_CHANNEL_V1 = "keepalive_v1"
+        private const val OLD_KEEPALIVE_CHANNEL_V2 = "keepalive_v2"
+        const val KEEPALIVE_CHANNEL = "keepalive_silent_v3"
         private const val KEEPALIVE_ID = 5190
         private const val ACTION_KICK = "com.wenheblue.chat_app.KICK_WS"
 
@@ -52,15 +54,34 @@ class ChatNotifyService : Service() {
         @Volatile var lastServerFrameAt: Long = 0L
         @Volatile var bgFreezeDetected: Boolean = false
         @Volatile private var kickRequestedAt: Long = 0L
+        @Volatile private var activeInstance: ChatNotifyService? = null
+
+        fun isKeepaliveChannelVisible(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+            val mgr = context.getSystemService(NotificationManager::class.java) ?: return false
+            val ch = mgr.getNotificationChannel(KEEPALIVE_CHANNEL) ?: return true
+            return ch.importance != NotificationManager.IMPORTANCE_NONE
+        }
 
         fun sync(context: Context, enabled: Boolean) {
             val creds = UnreadJob.readCreds(context)
-            if (!enabled || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
+            if (!enabled || !creds.alerts || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
                 KeepaliveReceiver.cancel(context)
                 stop(context)
                 return
             }
             KeepaliveReceiver.schedule(context)
+            if (!creds.bgKeepalive) {
+                // 用户关闭常驻后台实时连接：仅保留低功耗 Alarm/Job 定时轮询，彻底零常驻服务通知
+                stopServiceOnly(context)
+                return
+            }
+            // 服务已运行时直接原地刷新凭据/唤醒，避免重复调用 startForegroundService 触发通知栏闪烁
+            val inst = activeInstance
+            if (isRunning && inst != null) {
+                inst.refreshCredsInPlace(creds)
+                return
+            }
             val intent = Intent(context, ChatNotifyService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -73,27 +94,31 @@ class ChatNotifyService : Service() {
 
         fun kickReconnect(context: Context) {
             kickRequestedAt = System.currentTimeMillis()
-            if (!isRunning) {
-                val creds = UnreadJob.readCreds(context)
-                if (creds.alerts && creds.token.isNotBlank()) sync(context, true)
+            val creds = UnreadJob.readCreds(context)
+            if (!creds.alerts || creds.token.isBlank() || !creds.bgKeepalive) return
+            val inst = activeInstance
+            if (isRunning && inst != null) {
+                inst.wakeNow()
                 return
             }
-            val intent = Intent(context, ChatNotifyService::class.java).setAction(ACTION_KICK)
-            try {
-                context.startService(intent)
-            } catch (_: Exception) {}
+            sync(context, true)
         }
 
-        fun stop(context: Context) {
+        private fun stopServiceOnly(context: Context) {
             bgFreezeDetected = false
-            KeepaliveReceiver.cancel(context)
             try {
                 context.stopService(Intent(context, ChatNotifyService::class.java))
             } catch (_: Exception) {}
         }
+
+        fun stop(context: Context) {
+            KeepaliveReceiver.cancel(context)
+            stopServiceOnly(context)
+        }
     }
 
     @Volatile private var stopped = false
+    @Volatile private var foregroundStarted = false
     @Volatile private var activeSocket: Socket? = null
     @Volatile private var activeCredsKey: String = ""
     @Volatile private var lastNetwork: Network? = null
@@ -106,27 +131,47 @@ class ChatNotifyService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         registerNetworkWatcher()
+    }
+
+    private fun refreshCredsInPlace(creds: UnreadJob.AuthCreds) {
+        val newCredsKey = "${creds.token}|${creds.baseUrl}|${creds.proxy}"
+        if (activeCredsKey.isNotEmpty() && activeCredsKey != newCredsKey) {
+            activeCredsKey = newCredsKey
+            try { activeSocket?.close() } catch (_: Exception) {}
+            wakeNow()
+        } else if (!wsConnected) {
+            wakeNow()
+        }
+    }
+
+    private fun wakeNow() {
+        kickRequestedAt = System.currentTimeMillis()
+        synchronized(wakeSignal) { wakeSignal.notifyAll() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val creds = UnreadJob.readCreds(this)
-        if (!creds.alerts || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
+        if (!creds.alerts || !creds.bgKeepalive || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
             stopSelf()
             return START_NOT_STICKY
         }
 
         ensureKeepaliveChannel()
-        val notif = buildKeepaliveNotification(if (wsConnected) "在线 · 实时接收新消息" else "正在连接消息服务…")
-        try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(KEEPALIVE_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-            } else {
-                startForeground(KEEPALIVE_ID, notif)
+        if (!foregroundStarted) {
+            val notif = buildKeepaliveNotification()
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(KEEPALIVE_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+                } else {
+                    startForeground(KEEPALIVE_ID, notif)
+                }
+                foregroundStarted = true
+            } catch (_: Exception) {
+                stopSelf()
+                return START_NOT_STICKY
             }
-        } catch (_: Exception) {
-            stopSelf()
-            return START_NOT_STICKY
         }
 
         isRunning = true
@@ -138,8 +183,7 @@ class ChatNotifyService : Service() {
         activeCredsKey = newCredsKey
 
         if (intent?.action == ACTION_KICK) {
-            kickRequestedAt = System.currentTimeMillis()
-            synchronized(wakeSignal) { wakeSignal.notifyAll() }
+            wakeNow()
             return START_STICKY
         }
 
@@ -184,19 +228,23 @@ class ChatNotifyService : Service() {
     private fun ensureKeepaliveChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = getSystemService(NotificationManager::class.java)
-            // 清理旧版 IMPORTANCE_MIN 通道，使用 IMPORTANCE_LOW（静音无弹窗但立即展示，避免被国产 ROM 当作可折叠后台服务冻结）
-            try { mgr.deleteNotificationChannel(OLD_KEEPALIVE_CHANNEL) } catch (_: Exception) {}
-            val ch = NotificationChannel(KEEPALIVE_CHANNEL, "后台消息连接", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "保持消息通道在线以实时接收新消息提醒"
+            // 清理旧版会在状态栏显示图标与「在线 · 实时接收新消息」的通道
+            try { mgr.deleteNotificationChannel(OLD_KEEPALIVE_CHANNEL_V1) } catch (_: Exception) {}
+            try { mgr.deleteNotificationChannel(OLD_KEEPALIVE_CHANNEL_V2) } catch (_: Exception) {}
+            // 使用 IMPORTANCE_MIN：不显示状态栏图标、不锁屏展示、不响铃不弹窗；用户也可在系统设置中单独关闭该通道而不影响新消息提醒
+            val ch = NotificationChannel(KEEPALIVE_CHANNEL, "后台连接服务（可关闭）", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "用于后台静音维持消息通道，关闭此项不影响「新消息提醒」正常弹出"
                 setShowBadge(false)
                 enableVibration(false)
+                enableLights(false)
                 setSound(null, null)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             mgr.createNotificationChannel(ch)
         }
     }
 
-    private fun buildKeepaliveNotification(statusText: String): Notification {
+    private fun buildKeepaliveNotification(): Notification {
         val open = PendingIntent.getActivity(
             this, KEEPALIVE_ID,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -207,16 +255,19 @@ class ChatNotifyService : Service() {
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
+                .setPriority(Notification.PRIORITY_MIN)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
         }
         return b.setContentTitle("WenHeChat")
-            .setContentText(statusText)
+            .setContentText("后台运行中")
             .setCategory(Notification.CATEGORY_SERVICE)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setOngoing(true)
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_SECRET)
             .setContentIntent(open)
             .build()
     }
@@ -232,14 +283,8 @@ class ChatNotifyService : Service() {
     }
 
     private fun updateKeepaliveStatus(online: Boolean) {
+        // 仅更新内存连接状态供设置页查看，绝不再反复调用 NotificationManager.notify() 刷屏打扰通知栏
         wsConnected = online
-        try {
-            val mgr = getSystemService(NotificationManager::class.java)
-            mgr.notify(
-                KEEPALIVE_ID,
-                buildKeepaliveNotification(if (online) "在线 · 实时接收新消息" else "网络重连中…")
-            )
-        } catch (_: Exception) {}
     }
 
     private fun withBriefWakeLock(block: () -> Unit) {
@@ -265,7 +310,7 @@ class ChatNotifyService : Service() {
         var lastCatchupMs = 0L
         while (!stopped) {
             val creds = UnreadJob.readCreds(this)
-            if (!creds.alerts || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
+            if (!creds.alerts || !creds.bgKeepalive || creds.token.isBlank() || !creds.baseUrl.startsWith("https://")) {
                 stopSelf()
                 return
             }
@@ -304,7 +349,6 @@ class ChatNotifyService : Service() {
                 }
             } finally {
                 wsConnected = false
-                if (!stopped) updateKeepaliveStatus(false)
             }
 
             if (stopped) break
@@ -530,18 +574,31 @@ class ChatNotifyService : Service() {
                 stopped = true
                 stopSelf()
             }
+            "read" -> {
+                // 本人在其他端（如 PC 端）已读该会话时，同步清除手机上的未读通知计数
+                val readerPid = frame.optString("readerPid", "")
+                val convId = frame.optLong("conversationId", 0L)
+                if (readerPid == creds.myPid && convId > 0L) {
+                    UnreadJob.cancelConversation(this, convId)
+                }
+            }
             "message" -> {
                 val msg = frame.optJSONObject("message") ?: return
                 val senderPid = msg.optString("senderPid", "")
                 if (senderPid == creds.myPid) return
+                val kind = msg.optString("kind", "text")
+                if (kind == "system") return
                 val convId = msg.optLong("conversationId", 0L)
                 val msgId = msg.optLong("id", 0L)
                 if (activityResumed && activeConversationId == convId && convId > 0L) return
                 val senderName = msg.optString("senderName", "").ifBlank { "WenHeChat" }
-                val preview = when (msg.optString("kind", "text")) {
+                val preview = when (kind) {
                     "image" -> "[图片]"
+                    "video" -> "[视频]"
+                    "voice" -> "[语音]"
+                    "sticker" -> "[动画表情]"
                     "file" -> "[文件]"
-                    else -> "发来一条新消息"
+                    else -> "发来新消息"
                 }
                 withBriefWakeLock {
                     UnreadJob.notifyMessage(this, msgId, senderName, preview, convId)
@@ -616,7 +673,9 @@ class ChatNotifyService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         stopped = true
+        foregroundStarted = false
         isRunning = false
         wsConnected = false
         try { activeSocket?.close() } catch (_: Exception) {}
